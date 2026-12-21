@@ -307,13 +307,13 @@ async def main():
     motion = await app.add_device("hallway_motion", MotionSensor)
     meter = await app.add_device("main_meter", EnergyMeter)
 
+    # Запускаем приложение
+    await app.start()
+
     # Имитируем значения телеметрии для демонстрации
     await motion.battery_level.publish(85.0)
     await meter.power_consumption.publish(42.5)
     await meter.total_energy.publish(1500.0)
-
-    # Запускаем приложение
-    await app.start()
 
     # --- Демонстрация 1: правило на уровне устройства (одно поле) ---
     logger.info("\n--- Тест 1: правило @rule(fields=['power']) ---")
@@ -721,13 +721,13 @@ async def extended_main():
     motion = await app.add_device("hallway_motion", MotionSensor)
     meter = await app.add_device("main_meter", EnergyMeter)
 
+    # Запускаем приложение
+    await app.start()
+
     # Имитируем значения телеметрии
     await motion.battery_level.publish(85.0)
     await meter.power_consumption.publish(42.5)
     await meter.total_energy.publish(1500.0)
-
-    # Запускаем приложение
-    await app.start()
 
     # --- Базовые демонстрации (из оригинального main) ---
     logger.info("\n--- Тест 1: правило @rule(fields=['power']) ---")
