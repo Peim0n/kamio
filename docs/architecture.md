@@ -305,5 +305,5 @@ Missing addressing params in `read()` raise `NotImplementedError` too, so a bare
 - **PluginLoader** — circular dependency detection fixed: instance-level `_loading` set replaces the local `_visiting`, which was reset on recursive `load_plugin` calls.
 
 ### Test Coverage
-- 751 unit tests cover all public components: drivers (GPIO, Serial, Modbus, Telnet, UDP, Mock, HTTP), core (envelope, state, correlation, mqtt_nodes, handlers, hot_reload, mqtt_connection), plugin loader (edge cases, circular deps, missing deps, unload cleanup), lifecycle (start/stop/run), device (handle_state/command/config/event), custom nodes, rules engine, config gotchas, architecture coverage.
-- CI gate: `--cov-fail-under=90`, current coverage 94%.
+- 845 unit tests cover all public components: drivers (GPIO, Serial, Modbus, Telnet, UDP, Mock, HTTP), core (envelope, state, correlation, mqtt_nodes, handlers, hot_reload, mqtt_connection), plugin loader (edge cases, circular deps, missing deps, unload cleanup), lifecycle (start/stop/run), device (handle_state/command/config/event), custom nodes, rules engine, config gotchas, architecture coverage.
+- CI gate: `--cov-fail-under=90`, current coverage 96%.

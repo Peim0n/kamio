@@ -40,6 +40,11 @@ class KamioApp:
         protocol: int = 5,
         log_level: Optional[int] = None,
         config_path: Optional[str] = None,
+        shutdown_timeout: float = 5.0,
+        allowed_drivers: Optional[List[str]] = None,
+        denied_commands: Optional[List[str]] = None,
+        max_devices: int = 0,
+        dry_run: bool = False,
         **kwargs
     ):
         """
@@ -54,6 +59,11 @@ class KamioApp:
             protocol:      MQTT protocol version (default MQTTv5).
             log_level:     Python logging level. None = from Config or unchanged.
             config_path:   Path to JSON configuration file.
+            shutdown_timeout: Maximum seconds to wait for graceful shutdown (default 5.0).
+            allowed_drivers:  Driver class-name allowlist; others raise DriverNotAllowedError.
+            denied_commands:  Command names refused before execution.
+            max_devices:      Maximum active devices; 0 = unlimited (PolicyError past the cap).
+            dry_run:          Validate only; mutating calls return {"dry_run": True, ...}.
             **kwargs:      Additional parameters for MqttConnection
                            (transport, tls, reconnect_min_delay, reconnect_max_delay).
                            Unknown kwargs raise TypeError.
@@ -64,7 +74,6 @@ class KamioApp:
 
         Note:
             Unknown kwargs raise TypeError instead of being silently ignored.
-            shutdown_timeout (float, default 5.0) — configurable timeout for graceful shutdown.
         """
     ```
 

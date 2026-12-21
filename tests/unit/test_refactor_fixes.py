@@ -56,7 +56,7 @@ async def test_state_handle_validates_choices():
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_own_state_cinds_is_bounded():
-    """Echo cinds recorded by real state assignment stay bounded (SCAN-29)."""
+    """Echo cinds recorded by real state changes stay bounded (SCAN-29)."""
     import asyncio
     from unittest.mock import AsyncMock, MagicMock
 

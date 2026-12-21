@@ -602,7 +602,7 @@ async def test_validate_value_type_coercion():
 
 @pytest.mark.asyncio
 async def test_state_handle_applies_type_coercion():
-    """Direct attribute assignment stores the coerced value (LOC-06)."""
+    """State handle set() stores the coerced value (LOC-06)."""
 
     class CoerceDevice(Device):
         value: float = state(default=0.0, writable=True)

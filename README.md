@@ -179,7 +179,7 @@ Kamio_LOG_LEVEL=DEBUG
 
 ```
 tests/
-  unit/         # isolated component tests (751 tests, 94% coverage)
+  unit/         # isolated component tests (845 tests, 96% coverage)
   stress/       # load tests (16 tests)
 ```
 

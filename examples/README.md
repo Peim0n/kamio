@@ -1,12 +1,12 @@
 # Kamio — Примеры
 
-Папка содержит 30 примеров, покрывающих весь функционал библиотеки Kamio.
+Папка содержит 31 пример, покрывающих весь функционал библиотеки Kamio.
 Каждый пример — самостоятельный Python-скрипт с подробными комментариями на русском языке.
 
 Примеры делятся на две группы:
 
 - **01–14** — базовые туториалы: пошаговое знакомство с возможностями фреймворка.
-- **15–30** — deep-dive для разработчиков фреймворка: внутренности, подводные камни, краевые случаи и production-чеклист.
+- **15–31** — deep-dive для разработчиков фреймворка: внутренности, подводные камни, краевые случаи, production-чеклист и agent-facing API.
 
 ## Требования
 
@@ -86,7 +86,7 @@ mosquitto
 13. **`06_custom_nodes.py`** — кастомные MQTT-ноды.
 14. **`09_hot_reload.py`** — hot reload (продвинутая тема).
 
-### Deep-dive путь (15–30)
+### Deep-dive путь (15–31)
 
 После освоения базовых примеров переходите к deep-dive — они раскрывают
 внутреннее устройство и неочевидное поведение фреймворка:
@@ -96,7 +96,7 @@ mosquitto
 17. **`20_event_bus_internals.py`** → `21_hot_reload_gotchas.py` → `22_plugin_lifecycle.py`
 18. **`23_mqtt_internals.py`** → `24_rules_engine_internals.py` → `25_config_gotchas.py`
 19. **`26_resource_cleanup.py`** → `27_silent_failures.py` → `28_custom_node_gotchas.py`
-20. **`29_testing_patterns.py`** → `30_production_checklist.py`
+20. **`29_testing_patterns.py`** → `30_production_checklist.py` → `31_agent_api.py`
 
 ## Запуск
 
