@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from conftest import wait_until
 
-from kamio import Device, KamioApp, telemetry
+from kamio import Device, KamioApp, state, telemetry
 from kamio.core.envelope import Envelope, EnvelopeType
 from kamio.data_fields import parse_freq
 
@@ -13,6 +15,11 @@ from kamio.data_fields import parse_freq
 class Weather(Device):
     temperature: float = telemetry(default=20.0, unit="°C", freq="0.01s")
     humidity: float = telemetry(default=50.0, unit="%", freq="0.01s")
+
+
+class PushSensor(Device):
+    reading: int = telemetry(default=0, freq="0s")
+    active: bool = state(default=False, writable=False)
 
 
 @pytest.mark.parametrize(
@@ -93,6 +100,82 @@ async def test_telemetry_scheduler_publishes_periodically(mock_mqtt):
         assert {"temperature", "humidity"} <= set(env.data)
     finally:
         await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_push_telemetry_assignment_publishes_and_triggers_rules_without_scheduler(mock_mqtt):
+    mock_mqtt.simulate_connect()
+    app = KamioApp(mqtt_broker=mock_mqtt)
+    received = asyncio.Event()
+    calls = []
+
+    @app.rule(device=PushSensor, fields=["reading"])
+    async def on_reading(event, app):
+        calls.append(event.data)
+        received.set()
+
+    device = await app.add_device("push", PushSensor)
+    await app.start()
+    try:
+        assert not device._bg_tasks
+        device.reading = 9
+        device.reading = 9
+        await asyncio.wait_for(received.wait(), timeout=1)
+
+        assert calls == [{"reading": 9}]
+        published = [
+            Envelope.from_json(payload).data
+            for topic, payload, *_ in mock_mqtt.published
+            if topic == "Kamio/v1/push/dt"
+        ]
+        assert published == [{"reading": 9}]
+    finally:
+        await app.stop()
+
+
+def test_changed_assignments_warn_without_node(caplog):
+    device = PushSensor()
+    device.reading = 0
+    device.active = False
+    assert not caplog.records
+
+    device.reading = 7
+    device.active = True
+    assert device.reading == 7
+    assert device.active
+    assert not device._bg_tasks
+    assert [record.message for record in caplog.records] == [
+        "Cannot publish telemetry change for 'reading' without a node; change applied locally only.",
+        "Cannot publish state change for 'active' without a node; change applied locally only.",
+    ]
+
+
+def test_telemetry_assignment_warns_outside_event_loop(caplog):
+    device = PushSensor()
+    device.node = SimpleNamespace(device_id="push", publish=AsyncMock())
+
+    device.reading = 7
+
+    assert device.reading == 7
+    assert not device._bg_tasks
+    device.node.publish.assert_not_called()
+    assert "Cannot publish telemetry change for 'reading' outside an event loop" in caplog.text
+
+
+def test_device_echo_cache_warns_only_when_evicting(caplog):
+    device = PushSensor()
+    device._echo_cache._limit = 1
+    device._echo_cache.remember("first")
+    device._echo_cache.remember("first")
+    assert not caplog.records
+
+    device._echo_cache.remember("second")
+
+    assert not device.consume_own_echo("first")
+    assert device.consume_own_echo("second")
+    assert len(caplog.records) == 1
+    assert caplog.records[0].name == device.logger.name
+    assert "EchoCache limit (1) exceeded" in caplog.records[0].message
 
 
 @pytest.mark.asyncio

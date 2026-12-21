@@ -42,15 +42,20 @@ class EchoCache:
     atomic enough for use from both the event loop and worker threads.
     """
 
-    def __init__(self, limit: int = 4096) -> None:
+    def __init__(self, limit: int = 4096, logger: Optional[logging.Logger] = None) -> None:
         self._limit = limit
+        self._logger = logger if logger is not None else logging.getLogger(__name__)
         self._cinds: "OrderedDict[str, None]" = OrderedDict()
 
     def remember(self, cind: str) -> None:
         """Register *cind*, evicting the oldest entries past the limit."""
         self._cinds[cind] = None
-        while len(self._cinds) > self._limit:
-            self._cinds.popitem(last=False)
+        if len(self._cinds) > self._limit:
+            while len(self._cinds) > self._limit:
+                self._cinds.popitem(last=False)
+            self._logger.warning(
+                "EchoCache limit (%s) exceeded; evicted pending state echo entries", self._limit
+            )
 
     def consume(self, cind: str) -> bool:
         """Remove *cind* and return True if it was registered."""
@@ -214,9 +219,10 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
         # Injected by DeviceHandler to decouple Device from KamioApp internals.
         self._on_state_changed: Optional[Callable[[str, str, Any, Any], Awaitable[None]]] = None
         self._on_rules_trigger: Optional[Callable[[str, Dict[str, Any]], Awaitable[None]]] = None
+        self._in_handle_state: bool = False
         # Bounded set of our own published state cinds awaiting echo
         # suppression; oldest entries are evicted when the cap is hit.
-        self._echo_cache = EchoCache(limit=4096)
+        self._echo_cache = EchoCache(limit=4096, logger=self.logger)
 
         # Apply default values for state and config fields
         self._apply_defaults()
@@ -281,44 +287,58 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
         return self._echo_cache.consume(cind)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        """Validate and publish state field changes. Internal attributes and non-field names bypass validation."""
+        """Validate fields and publish state and telemetry changes."""
         # Internal attributes bypass field logic entirely.
         if name.startswith("_") or name in ("node", "driver", "logger"):
             object.__setattr__(self, name, value)
             return
 
         field = self.Kamio_FIELDS.get(name)
-        if field is not None:
-            # Validate all field kinds (state, telemetry, config) so direct
-            # assignment honours min/max/choices just like handle_state().
-            # The return value carries any type coercion (e.g. "42" → 42.0).
-            value = self._validate_value(field, value)
-            if field.kind == "state":
-                old = self.__dict__.get(name, field.default)
-                self.__dict__[name] = value
-                if old != value and hasattr(self, "node") and self.node:
-                    env = Envelope.state(source=self.node.device_id, data={name: value})
-                    self._echo_cache.remember(env.cind)
-                    coro = self.node.publish(env, retain=True)
-                    try:
-                        loop = asyncio.get_running_loop()
-                        task = loop.create_task(coro)
-                        self._bg_tasks.add(task)
-                        task.add_done_callback(self._bg_tasks.discard)
-                    except RuntimeError:
-                        # No running event loop — cancel the coroutine to
-                        # avoid an "coroutine was never awaited" warning and
-                        # resource leak.
-                        coro.close()
-                        self.logger.warning(
-                            f"Cannot publish state change for '{name}' outside "
-                            f"an event loop; change applied locally only."
-                        )
-            else:
-                # telemetry / config / event: store without MQTT publication.
-                self.__dict__[name] = value
-        else:
+        if field is None:
             object.__setattr__(self, name, value)
+            return
+
+        # The return value carries any type coercion (e.g. "42" → 42.0).
+        value = self._validate_value(field, value)
+        old = self.__dict__.get(name, field.default)
+        self.__dict__[name] = value
+        if field.kind not in ("state", "telemetry") or old == value:
+            return
+
+        node = getattr(self, "node", None)
+        if node is None:
+            self.logger.warning(
+                f"Cannot publish {field.kind} change for '{name}' without a node; "
+                "change applied locally only."
+            )
+            return
+
+        data = {name: value}
+        if field.kind == "state":
+            env = Envelope.state(source=node.device_id, data=data)
+            self._echo_cache.remember(env.cind)
+            on_rules_trigger = (
+                None if getattr(self, "_in_handle_state", False) else self._on_rules_trigger
+            )
+
+            async def publish_state() -> None:
+                await node.publish(env, retain=True)
+                if on_rules_trigger is not None:
+                    await on_rules_trigger(node.device_id, data)
+
+            coro = publish_state()
+        else:
+            coro = self.publish_telemetry(data)
+
+        try:
+            asyncio.get_running_loop()
+            self.create_task(coro, name=f"publish_{field.kind}_{name}")
+        except RuntimeError:
+            coro.close()
+            self.logger.warning(
+                f"Cannot publish {field.kind} change for '{name}' outside "
+                "an event loop; change applied locally only."
+            )
 
     def _set_state(self, data: Optional[dict] = None, **fields) -> None:
         """Update state fields silently without publishing to MQTT.
@@ -571,7 +591,11 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
                     continue  # skip in-memory update if hardware rejected the change
 
             old_value = getattr(self, key, None)
-            setattr(self, key, valid_value)
+            self._in_handle_state = True
+            try:
+                setattr(self, key, valid_value)
+            finally:
+                self._in_handle_state = False
 
             # Only publish and trigger rules for actual changes.
             if old_value != valid_value:

@@ -100,6 +100,23 @@ if __name__ == "__main__":
     # app.run()
 ```
 
+### Choosing a device field
+
+| Field | Use it for | Publishes on changed assignment | Triggers matching `@app.rule` |
+|---|---|---|---|
+| `state(writable=True)` | Controls, such as power or a setpoint | Yes | Yes, on local assignment or an applied external write |
+| `state(writable=False)` | Device-owned status, such as whether a door is open | Yes | Yes, on local assignment; external writes are ignored |
+| `telemetry(freq="5s")` | Sensor readings with periodic reporting | Yes, plus periodic samples | Yes, on receipt of the telemetry |
+| `telemetry(freq="0s")` | Event-driven sensors without periodic reporting | Yes; no periodic samples | Yes, on receipt of the telemetry |
+| `config` | Settings such as calibration or a device address | No | No |
+
+For a push-only sensor, declare `reading: float = telemetry(default=0.0, freq="0s")`
+and assign `self.reading = value` from the running device when a new value
+arrives. No explicit publish or periodic timer is needed. To send a reading
+even when its value has not changed, use `await self.publish_telemetry({"reading": value})`.
+If a rule writes a field it watches, make the update idempotent so the
+rule does not keep triggering itself.
+
 ## Usage Examples
 
 ### Plugins

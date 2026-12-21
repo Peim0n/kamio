@@ -68,8 +68,9 @@ def telemetry(
     Declare a read-only telemetry field on a :class:`Device`.
 
     Telemetry represents data *produced* by the device (sensor readings,
-    counters, etc.).  It is published to MQTT automatically at the
-    specified frequency and cannot be set via ``handle_state``.
+    counters, etc.). It is published to MQTT when assigned a new value and
+    at the specified frequency. Use ``freq="0s"`` for assignment-only
+    publication without a periodic task. It cannot be set via ``handle_state``.
 
     Args:
         default:     Initial value before the first real reading.

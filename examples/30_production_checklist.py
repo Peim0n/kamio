@@ -840,7 +840,20 @@ def check_security() -> None:
 
 
 def check_monitoring() -> None:
-    """Проверка monitoring."""
+    """Проверка monitoring.
+
+    Для журнала событий с ротацией подключите плагин к приложению::
+
+        from kamio.plugins.builtin import LoggingPlugin
+
+        await app.load_plugin(
+            LoggingPlugin,
+            config={"file": "kamio_events.log", "level": "INFO", "backup_count": 3},
+        )
+
+    Логгер устройства: ``Kamio.device.<device_type>`` (имя класса в нижнем
+    регистре); логгер MQTT-обработчика: ``Kamio.handler.<device_id>``.
+    """
     logger.info("\n=== 17. Monitoring ===")
 
     # LoggingPlugin

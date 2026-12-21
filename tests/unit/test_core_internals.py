@@ -296,6 +296,60 @@ class TestTaskManagerMixin:
         assert t.done()
         assert "Task finished with error" in caplog.text
 
+    @pytest.mark.asyncio
+    async def test_create_task_logs_failure_with_traceback(self, caplog):
+        mgr = TaskManagerMixin("test.tm")
+
+        async def fail():
+            raise RuntimeError("background failure")
+
+        task = mgr.create_task(fail(), name="watcher")
+        with pytest.raises(RuntimeError, match="background failure"):
+            await task
+        assert task not in mgr._bg_tasks
+        records = [record for record in caplog.records if record.name == "test.tm"]
+        assert len(records) == 1
+        assert "watcher" in records[0].message
+        assert records[0].exc_info[1] is task.exception()
+
+    @pytest.mark.asyncio
+    async def test_create_task_restarts_factory_after_failure(self, caplog):
+        mgr = TaskManagerMixin("test.tm")
+        factory = AsyncMock(side_effect=[RuntimeError("transient"), "done"])
+
+        task = mgr.create_task(factory, name="watcher", restart=True, restart_delay=0)
+        assert await asyncio.wait_for(task, timeout=1) == "done"
+        assert factory.await_count == 2
+        assert task not in mgr._bg_tasks
+        records = [record for record in caplog.records if record.name == "test.tm"]
+        assert len(records) == 1
+        assert "watcher" in records[0].message
+        assert "restarting in 0 seconds" in records[0].message
+        assert isinstance(records[0].exc_info[1], RuntimeError)
+
+    @pytest.mark.asyncio
+    async def test_create_task_restart_wait_is_cancelled_on_shutdown(self, caplog):
+        mgr = TaskManagerMixin("test.tm")
+        factory = AsyncMock(side_effect=RuntimeError("transient"))
+
+        task = mgr.create_task(factory, restart=True, restart_delay=60)
+        await asyncio.sleep(0)
+        await mgr.cancel_all_tasks()
+
+        assert task.cancelled()
+        assert not mgr._bg_tasks
+        factory.assert_awaited_once()
+        assert "restarting in 60 seconds" in caplog.text
+        assert "Task finished with error" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_create_task_rejects_coroutine_instance_when_restarting(self):
+        mgr = TaskManagerMixin("test.tm")
+        coro = asyncio.sleep(0)
+        with pytest.raises(TypeError, match="requires a coroutine factory"):
+            mgr.create_task(coro, restart=True)
+        assert not mgr._bg_tasks
+
 
 class TestTelemetryMixin:
     @pytest.mark.asyncio
