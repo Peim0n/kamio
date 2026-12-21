@@ -151,6 +151,23 @@ async def test_disabled_telemetry_assignment_is_local_and_silent(caplog):
     device.node.publish.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [None, float("nan")])
+async def test_invalid_telemetry_assignment_is_not_published(invalid):
+    device = Weather()
+    device.node = SimpleNamespace(device_id="weather", publish=AsyncMock())
+
+    device.temperature = invalid
+    assert device.temperature is invalid
+    assert not device._bg_tasks
+    device.node.publish.assert_not_called()
+
+    device.temperature = 21.5
+    assert await wait_until(lambda: not device._bg_tasks)
+    device.node.publish.assert_awaited_once()
+    assert device.node.publish.await_args.args[0].data == {"temperature": 21.5}
+
+
 def test_changed_assignments_warn_without_node(caplog):
     device = PushSensor()
     device.reading = 0
