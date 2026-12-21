@@ -306,6 +306,7 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
             return
         if field.kind == "telemetry" and (
             not self.enable_telemetry
+            or getattr(self, "_in_telemetry_update", False)
             or value is None
             or (isinstance(value, float) and value != value)
         ):

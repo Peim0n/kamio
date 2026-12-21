@@ -97,6 +97,16 @@ class TelemetryMixin(TaskManagerMixin):
         """Initialize telemetry-related attributes."""
         super().__init__(logger_name=logger_name)
         self.node: Optional[DeviceNode] = None
+        self._telemetry_update_tasks: set[asyncio.Task] = set()
+
+    @property
+    def _in_telemetry_update(self) -> bool:
+        if not self._telemetry_update_tasks:
+            return False
+        try:
+            return asyncio.current_task() in self._telemetry_update_tasks
+        except RuntimeError:
+            return False
 
     def _get_min_freq(self) -> float:
         """Return the minimum telemetry frequency, configurable via app.config."""
@@ -160,7 +170,14 @@ class TelemetryMixin(TaskManagerMixin):
                 # we were waiting, and publishing on a stopped node is noise.
                 if not self.node or not self.node.is_running:
                     break
-                data = await self.handle_telemetry_update(field_names)
+                task = asyncio.current_task()
+                if task is not None:
+                    self._telemetry_update_tasks.add(task)
+                try:
+                    data = await self.handle_telemetry_update(field_names)
+                finally:
+                    if task is not None:
+                        self._telemetry_update_tasks.discard(task)
                 if data and isinstance(data, dict):
                     # Publish every available field so new or reconnected subscribers
                     # receive current values on the next tick, even if nothing changed.

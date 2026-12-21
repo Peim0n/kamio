@@ -185,6 +185,45 @@ def test_changed_assignments_warn_without_node(caplog):
     ]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [False, True])
+async def test_telemetry_poll_assignments_only_publish_via_scheduler(fail):
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+
+    class PollingWeather(Weather):
+        async def handle_telemetry_update(self, field_names):
+            self.temperature = 22.0
+            entered.set()
+            await resume.wait()
+            self.node.is_running = False
+            if fail:
+                raise RuntimeError("sample failed")
+            return {"temperature": self.temperature}
+
+    device = PollingWeather()
+    publish = AsyncMock()
+    device.node = SimpleNamespace(device_id="weather", is_running=True, publish=publish)
+    poll = asyncio.create_task(device._telemetry_scheduler(["temperature"], 0))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        assert not device._bg_tasks
+        publish.assert_not_called()
+
+        device.humidity = 55.0
+        assert await wait_until(lambda: not device._bg_tasks)
+        assert [call.args[0].data for call in publish.await_args_list] == [{"humidity": 55.0}]
+    finally:
+        resume.set()
+        await asyncio.wait_for(poll, timeout=1)
+
+    assert not device._in_telemetry_update
+    expected = [{"humidity": 55.0}]
+    if not fail:
+        expected.append({"temperature": 22.0})
+    assert [call.args[0].data for call in publish.await_args_list] == expected
+
+
 def test_telemetry_assignment_warns_outside_event_loop(caplog):
     device = PushSensor()
     device.node = SimpleNamespace(device_id="push", publish=AsyncMock())
