@@ -304,6 +304,8 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
         self.__dict__[name] = value
         if field.kind not in ("state", "telemetry") or old == value:
             return
+        if field.kind == "telemetry" and not self.enable_telemetry:
+            return
 
         node = getattr(self, "node", None)
         if node is None:

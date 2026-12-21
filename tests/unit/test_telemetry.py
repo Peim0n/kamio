@@ -133,6 +133,24 @@ async def test_push_telemetry_assignment_publishes_and_triggers_rules_without_sc
         await app.stop()
 
 
+@pytest.mark.asyncio
+async def test_disabled_telemetry_assignment_is_local_and_silent(caplog):
+    device = PushSensor()
+    device.enable_telemetry = False
+    device.reading = 1
+    assert device.reading == 1
+    assert not caplog.records
+
+    device.node = SimpleNamespace(device_id="push", publish=AsyncMock())
+    device.reading = 2
+    assert device.reading == 2
+    assert not device._bg_tasks
+    device.node.publish.assert_not_called()
+
+    await device.publish_telemetry({"reading": device.reading})
+    device.node.publish.assert_awaited_once()
+
+
 def test_changed_assignments_warn_without_node(caplog):
     device = PushSensor()
     device.reading = 0
