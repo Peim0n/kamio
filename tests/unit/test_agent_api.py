@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from kamio import (
@@ -78,6 +80,17 @@ async def test_dry_run_and_denied_commands(mock_mqtt):
     # Denied commands take precedence over dry-run.
     with pytest.raises(ValueError, match="denied"):
         await dev.handle_command("reboot", {})
+
+
+@pytest.mark.asyncio
+async def test_dry_run_remote_state_does_not_send_mqtt(mock_mqtt):
+    app = KamioApp(mqtt_broker=mock_mqtt, dry_run=True)
+    app.server_node.set_state = AsyncMock()
+
+    result = await app.set_state("remote_lamp", {"power": False}, power=True)
+
+    assert result == {"dry_run": True, "would_apply": {"power": True}}
+    app.server_node.set_state.assert_not_awaited()
 
 
 @pytest.mark.asyncio

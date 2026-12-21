@@ -32,6 +32,8 @@ class DeviceRegistryMixin:
         device: Optional[Device] = self.registry.get_instance(device_id)
         if device is not None:
             return await device.handle_state(values)
+        if self.dry_run is True:
+            return {"dry_run": True, "would_apply": values}
         server: ServerNode = self.server_node
         return await server.set_state(device_id, values)
 
