@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 from collections import OrderedDict
 from typing import (
     TYPE_CHECKING,
@@ -714,7 +715,7 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
             if field is not None:
                 if field.kind != "telemetry":
                     raise ValueError(f"'{name}' is not a telemetry field")
-                if value is not None and not (isinstance(value, float) and value != value):
+                if value is not None and not (isinstance(value, float) and math.isnan(value)):
                     value = self._validate_value(field, value)
             values[name] = value
         self._field_values.update(values)
@@ -723,7 +724,7 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
         valid = {
             name: value
             for name, value in values.items()
-            if value is not None and not (isinstance(value, float) and value != value)
+            if value is not None and not (isinstance(value, float) and math.isnan(value))
         }
         if not valid:
             return

@@ -2,10 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, FrozenSet, Iterable, Literal, Optional, overload
-
-if TYPE_CHECKING:
-    from kamio.device import Device
+from typing import Any, FrozenSet, Iterable, Literal, Optional, Protocol, overload
 
 _logger = logging.getLogger("Kamio.fields")
 
@@ -54,8 +51,19 @@ class Field:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+class _FieldOwner(Protocol):
+    def _get_field_value(self, field_name: str) -> Any:
+        raise NotImplementedError
+
+    async def set_state(self, data: dict) -> dict:
+        raise NotImplementedError
+
+    async def publish_telemetry(self, data: dict) -> None:
+        raise NotImplementedError
+
+
 class StateHandle:
-    def __init__(self, device: Device, name: str) -> None:
+    def __init__(self, device: _FieldOwner, name: str) -> None:
         self._device = device
         self._name = name
 
@@ -69,7 +77,7 @@ class StateHandle:
 
 
 class TelemetryHandle:
-    def __init__(self, device: Device, name: str) -> None:
+    def __init__(self, device: _FieldOwner, name: str) -> None:
         self._device = device
         self._name = name
 
@@ -89,15 +97,17 @@ class State(Field):
     kind: Literal["telemetry", "state", "event", "config"] = "state"
 
     @overload
-    def __get__(self, device: None, owner: type | None = None) -> State: ...
+    def __get__(self, device: None, owner: type | None = None) -> State:
+        raise NotImplementedError
 
     @overload
-    def __get__(self, device: Device, owner: type | None = None) -> StateHandle: ...
+    def __get__(self, device: _FieldOwner, owner: type | None = None) -> StateHandle:
+        raise NotImplementedError
 
-    def __get__(self, device: Device | None, owner: type | None = None) -> State | StateHandle:
+    def __get__(self, device: _FieldOwner | None, owner: type | None = None) -> State | StateHandle:
         return self if device is None else StateHandle(device, self.name)
 
-    def __set__(self, device: Device, value: Any) -> None:
+    def __set__(self, device: _FieldOwner, value: Any) -> None:
         raise AttributeError(
             f"Cannot assign directly to state field '{self.name}'. Inside this device use "
             f"'await self.{self.name}.set(value)'; from another device or rule use "
@@ -113,17 +123,19 @@ class Telemetry(Field):
     writable: bool = False
 
     @overload
-    def __get__(self, device: None, owner: type | None = None) -> Telemetry: ...
+    def __get__(self, device: None, owner: type | None = None) -> Telemetry:
+        raise NotImplementedError
 
     @overload
-    def __get__(self, device: Device, owner: type | None = None) -> TelemetryHandle: ...
+    def __get__(self, device: _FieldOwner, owner: type | None = None) -> TelemetryHandle:
+        raise NotImplementedError
 
     def __get__(
-        self, device: Device | None, owner: type | None = None
+        self, device: _FieldOwner | None, owner: type | None = None
     ) -> Telemetry | TelemetryHandle:
         return self if device is None else TelemetryHandle(device, self.name)
 
-    def __set__(self, device: Device, value: Any) -> None:
+    def __set__(self, device: _FieldOwner, value: Any) -> None:
         raise AttributeError(
             f"Cannot assign directly to telemetry field '{self.name}'. "
             f"Use 'await self.{self.name}.publish(value)'."
