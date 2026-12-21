@@ -162,6 +162,8 @@ class TelemetryMixin(TaskManagerMixin):
                     break
                 data = await self.handle_telemetry_update(field_names)
                 if data and isinstance(data, dict):
+                    # Publish every available field so new or reconnected subscribers
+                    # receive current values on the next tick, even if nothing changed.
                     self.logger.debug(
                         f"[{device_id}] Publishing telemetry: {list(data.keys())} (freq={freq}s)"
                     )
@@ -199,10 +201,11 @@ class TelemetryMixin(TaskManagerMixin):
     async def handle_telemetry_update(self, field_names: list[str]) -> Optional[dict[str, Any]]:
         """Collect current values for the given telemetry fields.
 
-        Default implementation reads from instance attributes.  If an attribute
-        is ``None`` and a driver is attached, asks the driver via
-        :meth:`read_telemetry_value`.  Falsy-but-valid values (``0``, ``False``,
-        ``""``) are included; ``None`` and NaN floats are skipped.
+        The scheduler calls this at the configured interval. The default
+        implementation tries the attached driver first via
+        :meth:`read_telemetry_value`, then falls back to instance attributes
+        if the read fails or returns ``None``. Falsy-but-valid values
+        (``0``, ``False``, ``""``) are included; ``None`` and NaN floats are skipped.
 
         Override in subclasses to customise telemetry collection.
         """

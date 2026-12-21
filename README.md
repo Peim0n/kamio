@@ -110,6 +110,10 @@ if __name__ == "__main__":
 | `telemetry(freq="0s")` | Event-driven sensors without periodic reporting | Yes; no periodic samples | Yes, on receipt of the telemetry |
 | `config` | Settings such as calibration or a device address | No | No |
 
+Periodic telemetry intentionally sends all available fields in the frequency
+group on every tick, even if they haven't changed. This lets new or reconnected
+subscribers receive current values on the next tick.
+
 For a push-only sensor, declare `reading: float = telemetry(default=0.0, freq="0s")`
 and assign `self.reading = value` from the running device when a new value
 arrives. No explicit publish or periodic timer is needed. To send a reading
