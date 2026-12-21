@@ -6,7 +6,7 @@
 
 В этом файле демонстрируются неочевидные поведения системы валидации Kamio:
 
-    1. Конструктор kwargs ПОЛНОСТЬЮ обходят валидацию (object.__setattr__)
+    1. Конструктор kwargs ПОЛНОСТЬЮ обходят валидацию (initial field storage)
     2. _apply_defaults тоже обходят валидацию
     3. Строка "42" коэрцируется в float и сохраняется как float; "abc" → ValueError
     4. Choices: строка "42" != int 42 — валидация choices использует точное сравнение
@@ -46,7 +46,7 @@ class Thermostat(Device):
 
 
 def test_constructor_kwargs_bypass_validation():
-    """kwargs в __init__ используют object.__setattr__ — валидация НЕ вызывается.
+    """kwargs в __init__ используют initial field storage — валидация НЕ вызывается.
 
     НЕПРАВИЛЬНО (если ожидается валидация):
         dev = Thermostat(temperature=999.0)  # Ожидаем ValueError, но его нет!
@@ -57,11 +57,11 @@ def test_constructor_kwargs_bypass_validation():
     """
     # НЕПРАВИЛЬНО: 999.0 > max=100.0, но ошибки нет — kwargs обходят валидацию
     dev = Thermostat(temperature=999.0)
-    assert dev.temperature == 999.0, "kwargs обошли валидацию: 999.0 принято без ошибки"
+    assert dev.temperature.get() == 999.0, "kwargs обошли валидацию: 999.0 принято без ошибки"
 
     # То же самое для choices: "invalid" нет в choices, но kwargs это пропускают
     dev2 = Thermostat(mode="invalid")
-    assert dev2.mode == "invalid", "kwargs обошли choices: 'invalid' принято без ошибки"
+    assert dev2.mode.get() == "invalid", "kwargs обошли choices: 'invalid' принято без ошибки"
 
     # ПРАВИЛЬНО: handle_state валидирует и вызывает ValueError
     dev3 = Thermostat()
@@ -74,7 +74,7 @@ def test_constructor_kwargs_bypass_validation():
             assert "too high" in str(e), f"Ожидали 'too high', получили: {e}"
 
     asyncio.run(_check())
-    print("[OK] 1. Конструктор kwargs обходят валидацию (object.__setattr__)")
+    print("[OK] 1. Конструктор kwargs обходят валидацию (initial field storage)")
 
 
 # =====================================================================
@@ -87,8 +87,8 @@ class SensorWithBadDefault(Device):
     pressure: float = state(default=-10.0, min=0.0, max=100.0)
 
 
-def test_apply_defaults_bypass_validation():
-    """_apply_defaults использует object.__setattr__ для всех полей.
+async def test_apply_defaults_bypass_validation():
+    """_apply_defaults использует initial field storage для всех полей.
 
     ВНИМАНИЕ: Дефолтные значения НЕ валидируются. Если default нарушает
     min/max, это не будет обнаружено до первой попытки установить значение
@@ -96,11 +96,11 @@ def test_apply_defaults_bypass_validation():
     """
     dev = SensorWithBadDefault()
     # Дефолт -10.0 нарушает min=0.0, но это не вызывает ошибку
-    assert dev.pressure == -10.0, "Дефолт -10.0 установлен без валидации min=0.0"
+    assert dev.pressure.get() == -10.0, "Дефолт -10.0 установлен без валидации min=0.0"
 
     # Но прямое присваивание через __setattr__ валидирует!
     try:
-        dev.pressure = -20.0
+        await dev.pressure.set(-20.0)
         assert False, "Должно было вызвать ValueError для -20.0 < min=0.0"
     except ValueError as e:
         assert "too low" in str(e)
@@ -117,7 +117,7 @@ class NumericField(Device):
     value: float = state(default=50.0, min=0.0, max=100.0)
 
 
-def test_string_coercion_min_max():
+async def test_string_coercion_min_max():
     """_validate_value коэрцирует значение к объявленному типу поля.
 
     Строка "42" приводится к 42.0 и СОХРАНЯЕТСЯ как float — runtime-значение
@@ -135,25 +135,25 @@ def test_string_coercion_min_max():
     dev = NumericField()
 
     # "42" коэрцируется к 42.0 — сохраняется как float, не строка
-    dev.value = "42"
-    assert dev.value == 42.0 and isinstance(dev.value, float), (
-        f"'42' коэрцировано в float: {dev.value!r}"
+    await dev.value.set("42")
+    assert dev.value.get() == 42.0 and isinstance(dev.value.get(), float), (
+        f"'42' коэрцировано в float: {dev.value.get()!r}"
     )
 
     # "150" коэрцируется к 150.0 — max=100.0 нарушен → ValueError
     try:
-        dev.value = "150"
+        await dev.value.set("150")
         assert False, "Должно было вызвать ValueError: '150' → 150.0 > max=100.0"
     except ValueError as e:
         assert "too high" in str(e)
 
     # "abc" НЕ приводится к float → ValueError, значение не меняется
     try:
-        dev.value = "abc"
+        await dev.value.set("abc")
         assert False, "Должно было вызвать ValueError: 'abc' не float"
     except ValueError as e:
         assert "Invalid type" in str(e)
-    assert dev.value == 42.0, "Значение не изменилось после ошибки валидации"
+    assert dev.value.get() == 42.0, "Значение не изменилось после ошибки валидации"
 
     print('[OK] 3. "42" → 42.0 (float); "abc" → ValueError (type coercion)')
 
@@ -167,7 +167,7 @@ class ChoicesField(Device):
     level: int = state(default=1, choices=(1, 2, 3))
 
 
-def test_choices_type_sensitivity():
+async def test_choices_type_sensitivity():
     """choices использует точное сравнение (in frozenset).
 
     Строка "42" НЕ равна int 42 в frozenset({1, 2, 3}).
@@ -182,12 +182,12 @@ def test_choices_type_sensitivity():
     dev = ChoicesField()
 
     # int 2 есть в choices — проходит
-    dev.level = 2
-    assert dev.level == 2
+    await dev.level.set(2)
+    assert dev.level.get() == 2
 
     # Строка "2" НЕ равна int 2 в frozenset — ValueError
     try:
-        dev.level = "2"
+        await dev.level.set("2")
         assert False, "Должно было вызвать ValueError: '2' (str) нет в choices (1, 2, 3) как int"
     except ValueError as e:
         assert "Must be one of" in str(e)
@@ -204,7 +204,7 @@ class BoolExclusion(Device):
     flag: float = state(default=0.5, min=0.0, max=1.0)
 
 
-def test_bool_excluded_from_numeric_coercion():
+async def test_bool_excluded_from_numeric_coercion():
     """bool-значение отклоняется для не-bool поля (никакой коэрции True → 1.0).
 
     isinstance(True, int) == True в Python, и float(True) == 1.0 — поэтому
@@ -222,21 +222,21 @@ def test_bool_excluded_from_numeric_coercion():
 
     # True на float-поле → ValueError (bool не коэрцируется в 1.0)
     try:
-        dev.flag = True
+        await dev.flag.set(True)
         assert False, "Должно было вызвать ValueError: bool на float-поле"
     except ValueError as e:
         assert "Invalid type" in str(e)
 
     # False тоже отклоняется
     try:
-        dev.flag = False
+        await dev.flag.set(False)
         assert False, "Должно было вызвать ValueError: bool на float-поле"
     except ValueError as e:
         assert "Invalid type" in str(e)
 
     # Для сравнения: int 2 коэрцируется в 2.0 и нарушает max=1.0
     try:
-        dev.flag = 2
+        await dev.flag.set(2)
         assert False, "Должно было вызвать ValueError: 2.0 > max=1.0"
     except ValueError as e:
         assert "too high" in str(e)
@@ -246,10 +246,10 @@ def test_bool_excluded_from_numeric_coercion():
         flag: bool = state(default=False)
 
     bf = BoolField()
-    bf.flag = True
-    assert bf.flag is True
+    await bf.flag.set(True)
+    assert bf.flag.get() is True
     try:
-        bf.flag = 1  # int 1 — не bool → ValueError
+        await bf.flag.set(1)  # int 1 — не bool → ValueError
         assert False, "Должно было вызвать ValueError: int на bool-поле"
     except ValueError as e:
         assert "expected bool" in str(e)
@@ -281,7 +281,7 @@ def test_handle_state_atomic_validation():
         Понимать, что handle_state атомарен: если b невалидно, a не меняется.
     """
     dev = AtomicValidation()
-    assert dev.a == 10 and dev.b == 20
+    assert dev.a.get() == 10 and dev.b.get() == 20
 
     async def _check():
         # b=999 невалидно (max=100) — вся операция отклоняется
@@ -292,13 +292,13 @@ def test_handle_state_atomic_validation():
             pass
 
         # a НЕ изменилось, хотя оно было валидным — атомарность!
-        assert dev.a == 10, f"a должно остаться 10 (атомарность), но стало {dev.a}"
-        assert dev.b == 20, f"b должно остаться 20, но стало {dev.b}"
+        assert dev.a.get() == 10, f"a должно остаться 10 (атомарность), но стало {dev.a.get()}"
+        assert dev.b.get() == 20, f"b должно остаться 20, но стало {dev.b.get()}"
 
         # Теперь валидный запрос — оба применяются
         result = await dev.handle_state({"a": 50, "b": 60})
         assert result == {"a": 50, "b": 60}
-        assert dev.a == 50 and dev.b == 60
+        assert dev.a.get() == 50 and dev.b.get() == 60
 
     asyncio.run(_check())
     print("[OK] 6. handle_state атомарен: если b невалидно, a тоже не применяется")
@@ -358,7 +358,7 @@ class WritableFields(Device):
     """Устройство с writable и non-writable полями."""
     power: bool = state(default=False, writable=True)
     firmware_version: str = state(default="1.0", writable=False)
-    energy: float = telemetry(default=0.0, unit="Wh", freq="10s")
+    energy: float = telemetry(default=0.0, unit="Wh")
 
 
 def test_unknown_and_non_writable_ignored():
@@ -386,7 +386,7 @@ def test_unknown_and_non_writable_ignored():
         # Non-writable state поле — тихо игнорируется
         result = await dev.handle_state({"firmware_version": "2.0"})
         assert result == {}, "Non-writable поле тихо проигнорировано"
-        assert dev.firmware_version == "1.0", "firmware_version не изменился"
+        assert dev.firmware_version.get() == "1.0", "firmware_version не изменился"
 
         # Telemetry поле — тихо игнорируется (kind != "state")
         result = await dev.handle_state({"energy": 99.0})
@@ -395,7 +395,7 @@ def test_unknown_and_non_writable_ignored():
         # Writable state поле — применяется
         result = await dev.handle_state({"power": True})
         assert result == {"power": True}, "power применён"
-        assert dev.power is True
+        assert dev.power.get() is True
 
     asyncio.run(_check())
     print("[OK] 8. Unknown/non-writable/telemetry поля тихо игнорируются в handle_state")
@@ -426,8 +426,8 @@ def test_required_not_enforced():
     """
     dev = RequiredField()
     # sensor_id=None несмотря на required=True — никакой ошибки
-    assert dev.sensor_id is None, "required=True не предотвращает None"
-    assert dev.temperature == 0.0
+    assert dev.sensor_id.get() is None, "required=True не предотвращает None"
+    assert dev.temperature.get() == 0.0
 
     # Проверим, что required=True есть в схеме (это его единственное применение)
     schema = RequiredField.get_schema()
@@ -497,8 +497,8 @@ class SetStateBypass(Device):
     mode: str = state(default="auto", choices=("auto", "manual"))
 
 
-def test_set_state_bypasses_validation():
-    """_set_state использует object.__setattr__ — без валидации и публикации.
+async def test_set_state_bypasses_validation():
+    """_set_state использует initial field storage — без валидации и публикации.
 
     Это внутренний метод для зеркалирования состояния без re-publish.
     Он НЕ вызывает _validate_value и НЕ публикует в MQTT.
@@ -514,20 +514,20 @@ def test_set_state_bypasses_validation():
 
     # _set_state принимает 999.0 без проверки min/max
     dev._set_state(temperature=999.0)
-    assert dev.temperature == 999.0, "_set_state обошёл min/max: 999.0 принято"
+    assert dev.temperature.get() == 999.0, "_set_state обошёл min/max: 999.0 принято"
 
     # _set_state принимает "invalid" без проверки choices
     dev._set_state(mode="invalid")
-    assert dev.mode == "invalid", "_set_state обошёл choices: 'invalid' принято"
+    assert dev.mode.get() == "invalid", "_set_state обошёл choices: 'invalid' принято"
 
     # Для сравнения: __setattr__ валидирует
     try:
-        dev.temperature = 999.0
+        await dev.temperature.set(999.0)
         assert False, "__setattr__ должен вызвать ValueError для 999.0 > max=100.0"
     except ValueError:
         pass
 
-    print("[OK] 11. _set_state обходит валидацию (object.__setattr__ без _validate_value)")
+    print("[OK] 11. _set_state обходит валидацию (initial field storage без _validate_value)")
 
 
 # =====================================================================
@@ -566,7 +566,7 @@ def test_set_prefix_auto_routing():
         # set_brightness нет в Kamio_COMMANDS, но авто-маршрутизация работает
         result = await dev.handle_command("set_brightness", {"value": 200})
         assert result == {"brightness": 200}, f"Авто-маршрутизация set_brightness: {result}"
-        assert dev.brightness == 200
+        assert dev.brightness.get() == 200
 
         # set_read_only: поле non-writable → AttributeError (не маршрутизируется)
         try:
@@ -594,16 +594,16 @@ def main():
     print()
 
     test_constructor_kwargs_bypass_validation()
-    test_apply_defaults_bypass_validation()
-    test_string_coercion_min_max()
-    test_choices_type_sensitivity()
-    test_bool_excluded_from_numeric_coercion()
+    asyncio.run(test_apply_defaults_bypass_validation())
+    asyncio.run(test_string_coercion_min_max())
+    asyncio.run(test_choices_type_sensitivity())
+    asyncio.run(test_bool_excluded_from_numeric_coercion())
     test_handle_state_atomic_validation()
     test_handle_config_non_atomic()
     test_unknown_and_non_writable_ignored()
     test_required_not_enforced()
     test_misspelled_kwargs_into_metadata()
-    test_set_state_bypasses_validation()
+    asyncio.run(test_set_state_bypasses_validation())
     test_set_prefix_auto_routing()
 
     print()

@@ -7,15 +7,13 @@
 Kamio — асинхронный фреймворк, но внутри использует ``threading.Lock`` и
 ``threading.RLock`` в нескольких критических местах.  Это сознательное
 решение: некоторые методы вызываются как из event loop, так и из
-синхронного кода (например, ``__setattr__``), и ``asyncio.Lock`` там
-неприменим.  Но это создаёт ряд подводных камней.
+участков кода без await.
 
 ПОДВОХИ И КРАЕВЫЕ СЛУЧАИ:
 
     1. Кэш эха (``_echo_cache``) — ``OrderedDict`` БЕЗ lock.  ``remember``/
        ``consume`` — O(1) операции без точек переключения, поэтому lock
-       в event-loop-контексте не нужен (и ``__setattr__`` — синхронный
-       метод, где ``asyncio.Lock`` принципиально неприменим).
+       в event-loop-контексте не нужен.
     2. ``threading.RLock`` в StateManager (``_state_lock``) — рекурсивный.
        Один поток может захватить lock несколько раз.  Но ``asyncio.Lock``
        не рекурсивный — повторный ``await lock.acquire()`` в том же таск
@@ -65,11 +63,11 @@ logging.basicConfig(level=logging.CRITICAL)
 
 
 # =====================================================================
-# 1. Кэш эха lock-free (OrderedDict) в синхронном __setattr__
+# 1. Кэш эха lock-free (OrderedDict) в явной записи состояния
 # =====================================================================
 
 class LockDevice(Device):
-    """Устройство для тестирования lock-free кэша эха в __setattr__."""
+    """Устройство для тестирования lock-free кэша эха при записи состояния."""
     power: bool = state(default=False, writable=True)
 
 
@@ -90,15 +88,10 @@ async def test_threading_lock_in_async():
 
     assert isinstance(dev._echo_cache, EchoCache)
 
-    # Утверждение: из синхронного __setattr__ кэш обновляется напрямую
-    dev.power = True  # __setattr__ — синхронный метод, remember() без lock
-    assert dev.power is True
+    # Утверждение: кэш обновляется до публикации
+    await dev.power.set(True)
+    assert dev.power.get() is True
     assert len(dev._echo_cache) == 1
-
-    # НЕПРАВИЛЬНО: пытаться использовать asyncio.Lock в __setattr__
-    # asyncio.Lock требует await, а __setattr__ — синхронный метод.
-    # Это вызвало бы TypeError или потребовало бы переписывания __setattr__
-    # как async — что сломало бы синтаксис self.power = True.
 
     # ПРАВИЛЬНО: O(1) структуры данных без lock для коротких операций
     # в event-loop-контексте; threading.Lock — только там, где реально
@@ -564,7 +557,7 @@ async def main():
     print("=" * 70)
 
     tests = [
-        ("1. Кэш эха lock-free (OrderedDict) в sync __setattr__", test_threading_lock_in_async),
+        ("1. Кэш эха lock-free (OrderedDict) при записи состояния", test_threading_lock_in_async),
         ("2. threading.RLock в StateManager (рекурсивный)", test_state_manager_rlock),
         ("3. Correlation без lock + get_running_loop", test_correlation_lock_and_get_running_loop),
         ("4. _bg_tasks set НЕ потокобезопасен", test_bg_tasks_not_thread_safe),

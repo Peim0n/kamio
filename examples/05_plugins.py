@@ -351,8 +351,8 @@ class DemoSwitch(Device):
 
     @command
     async def toggle(self):
-        self.power = not self.power
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        return {"power": self.power.get()}
 
 
 # =====================================================================

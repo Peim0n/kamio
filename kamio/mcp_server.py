@@ -120,7 +120,7 @@ class KamioTools:
         dev = self.app.registry.get_instance(device_id)
         if dev is None:
             raise ValueError(f"device {device_id!r} not found")
-        return await dev.handle_state(state)
+        return await self.app.set_state(device_id, state)
 
     async def _tool_call_command(self, device_id: str, method: str, params: dict) -> Any:
         dev = self.app.registry.get_instance(device_id)

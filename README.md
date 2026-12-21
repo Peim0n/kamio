@@ -70,8 +70,8 @@ class SmartLight(Device):
 
     @command
     async def toggle(self):
-        self.power = not self.power
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        return {"power": self.power.get()}
 
 
 class MotionSensor(Device):
@@ -81,9 +81,7 @@ class MotionSensor(Device):
 @app.rule(device=MotionSensor, fields=["motion_detected"])
 async def on_motion(event, app):
     if event.data["motion_detected"]:
-        light = app.devices.get("living_room")
-        if light:
-            await light.handle_state({"power": True, "brightness": 200})
+        await app.set_state("living_room", power=True, brightness=200)
 
 
 async def main():
@@ -102,24 +100,24 @@ if __name__ == "__main__":
 
 ### Choosing a device field
 
-| Field | Use it for | Publishes on changed assignment | Triggers matching `@app.rule` |
+| Field | Use it for | How to publish | Triggers matching `@app.rule` |
 |---|---|---|---|
-| `state(writable=True)` | Controls, such as power or a setpoint | Yes | Yes, on local assignment or an applied external write |
-| `state(writable=False)` | Device-owned status, such as whether a door is open | Yes | Yes, on local assignment; external writes are ignored |
-| `telemetry(freq="5s")` | Sensor readings with periodic reporting | Yes, plus periodic samples | Yes, on receipt of the telemetry |
-| `telemetry(freq="0s")` | Event-driven sensors without periodic reporting | Yes; no periodic samples | Yes, on receipt of the telemetry |
-| `config` | Settings such as calibration or a device address | No | No |
+| `state(writable=True)` | Controllable state | `await self.field.set(value)` | On change |
+| `state(writable=False)` | State writable only by the owning device | `await self.field.set(value)` | On change |
+| `telemetry()` | Sensor readings | `await self.field.publish(value)` | On receipt of the sample |
+| `config()` | Device configuration | Not a state or telemetry publication | No |
 
-Periodic telemetry intentionally sends all available fields in the frequency
-group on every tick, even if they haven't changed. This lets new or reconnected
-subscribers receive current values on the next tick.
+Use `.get()` and `await .set()` on state fields only inside their owning device.
+From another device or rule, use `ctx.get_state(device_id, "field")` and
+`await ctx.set_state(device_id, field=value)`, where `ctx` is the `KamioApp`
+(the second argument to an app rule, or `self.app` inside a device).
 
-For a push-only sensor, declare `reading: float = telemetry(default=0.0, freq="0s")`
-and assign `self.reading = value` from the running device when a new value
-arrives. No explicit publish or periodic timer is needed. To send a reading
-even when its value has not changed, use `await self.publish_telemetry({"reading": value})`.
-If a rule writes a field it watches, make the update idempotent so the
-rule does not keep triggering itself.
+Telemetry has no built-in schedule. Publish when a sample arrives, or run
+your own polling task with `self.create_task(...)` and explicitly call the driver.
+Use `await self.publish_telemetry(field_a=a, field_b=b)` to send several readings
+in one packet. Explicit publications intentionally include supplied readings even
+when unchanged, so newly connected or reconnected subscribers can receive those
+values on the next report.
 
 ## Usage Examples
 

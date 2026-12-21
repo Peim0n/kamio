@@ -980,22 +980,16 @@ async def cancel_all_tasks(self):
 
 ```python
 enable_telemetry: bool = True
-    """Flag for automatic telemetry publishing. Can be overridden in a subclass."""
+    """Flag for telemetry publishing. Can be overridden in a subclass."""
 
 async def send_command(self, target_device_id: str, method: str, params: dict, timeout: float = 10.0) -> None:
     """Sends a command to another device via MQTT."""
 
-async def publish_telemetry(self, data: dict) -> None:
-    """Publishes a telemetry packet."""
+async def set_state(self, data: dict | None = None, **fields) -> dict:
+    """Applies and publishes this device's changed state."""
 
-async def start_telemetry(self) -> None:
-    """Starts telemetry publishing loops for fields with freq."""
-
-async def read_telemetry_value(self, field_name: str) -> Any:
-    """Reads a telemetry field value from the driver."""
-
-async def handle_telemetry_update(self, field_names: list[str]) -> Optional[dict[str, Any]]:
-    """Collects current values of the specified telemetry fields."""
+async def publish_telemetry(self, data: dict | None = None, **fields) -> None:
+    """Stores samples and publishes valid values together."""
 
 def register_async_callback(self, topic: str, callback) -> None:
     """Registers an async callback for an arbitrary MQTT topic."""
@@ -1010,14 +1004,13 @@ These functions are used for declarative field definitions in `Device` classes.
 
 ### `telemetry`
 
-Defines a telemetry field — data that the device periodically sends.
+Defines a telemetry field. Use `await self.field.publish(value)` to report a sample and `self.field.get()` to read the last value. Polling, if needed, is a device task.
 
 ```python
 def telemetry(
     default: Any = None,
     *,
     unit: str = "",
-    freq: str = "",
     description: str = "",
     min: float | None = None,
     max: float | None = None,
@@ -1030,7 +1023,6 @@ def telemetry(
     Parameters:
         default: Default value
         unit: Unit of measurement (e.g., "°C", "%", "V")
-        freq: Publishing frequency (e.g., "5s", "1m", "100ms")
         description: Field description
         min: Minimum value for validation
         max: Maximum value for validation
@@ -1038,7 +1030,7 @@ def telemetry(
         **metadata: Additional metadata
     
     Example:
-        temperature: float = telemetry(unit="°C", freq="5s", description="Temperature")
+        temperature: float = telemetry(unit="°C", description="Temperature")
     """
 ```
 
@@ -1221,16 +1213,6 @@ def log_level(self) -> int:
 @property
 def settings(self) -> Settings:
     """Returns a typed Settings object (mqtt_broker, log_level)."""
-```
-
-### Additional Configuration Parameters
-
-```python
-# Parameters for telemetry (used via config.get()):
-telemetry_min_freq: float = 0.1  # Minimum telemetry publishing frequency in seconds
-                                  # Values below this will be clamped to the specified minimum
-                                  # Default: 0.1 seconds (100 ms)
-                                  # Example: config.get("telemetry_min_freq", 0.1, cast=float)
 ```
 
 ### Environment Variables
@@ -1433,7 +1415,7 @@ class Projector(Device):
     @command
     async def set_power(self, value: bool):
         reply = await self.driver.execute("request", {"payload": "PWR ON" if value else "PWR OFF"})
-        self.power = value
+        await self.power.set(value)
         return reply["response"]
 
 Projector(driver=TelnetDriver("10.0.0.5"))
@@ -1733,7 +1715,7 @@ TOPIC_MAP: Dict[EnvelopeType, Callable[[str], str]]
 ```
 
 ### `mixins`
-Contains `TelemetryMixin` for periodic telemetry publishing and `TaskManagerMixin` for managing background tasks.
+Contains `TaskManagerMixin` for managing background tasks.
 
 ### `handlers`
 Contains `DeviceHandler`, which dispatches incoming MQTT messages for a specific device.
@@ -1835,11 +1817,9 @@ from kamio.drivers.base import BaseDriver
 class Device:
     def __init__(self, driver: Optional[BaseDriver] = None, keepalive_interval: float = 30.0, **kwargs) -> None: ...
 
-    # Telemetry
-    async def start_telemetry(self) -> None: ...
-    async def publish_telemetry(self, data: Dict[str, Any]) -> None: ...
-    async def handle_telemetry_update(self, field_names: List[str]) -> Optional[Dict[str, Any]]: ...
-    async def read_telemetry_value(self, field_name: str) -> Any: ...
+    # State and telemetry
+    async def set_state(self, data: dict | None = None, **fields) -> dict: ...
+    async def publish_telemetry(self, data: dict | None = None, **fields) -> None: ...
 
     # Helper RPC/utility methods
     async def send_command(self, target_device_id: str, method: str, params: dict, timeout: float = 10.0) -> None: ...

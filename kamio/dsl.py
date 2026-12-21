@@ -54,7 +54,7 @@ class _WhenBuilder:
         self._spec = {"device": device, "field": field, "op": op, "value": value}
 
     def then_set(self, app, target_id: str, field: str, value: Any):
-        """Register a rule on ``app`` that sets ``target.field = value``.
+        """Register a rule on ``app`` that sets a target's writable state.
 
         The rule fires when the watched field's new value satisfies the
         comparison. The full spec is recorded on the rule function as
@@ -72,7 +72,7 @@ class _WhenBuilder:
                 return
             target = app.devices.get(target_id)
             if target is not None:
-                await target.handle_state({field: value})
+                await app.set_state(target_id, {field: value})
 
         _dsl_rule.__name__ = f"when_{field_w}{op}{threshold}_set_{target_id}.{field}"
         _dsl_rule._kamio_dsl = {  # type: ignore[attr-defined]

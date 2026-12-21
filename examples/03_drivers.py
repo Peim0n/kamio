@@ -56,9 +56,9 @@ class ClimateController(Device):
     Поля telemetry читаются из драйвера, поля state — управляемые.
     """
 
-    # --- Телеметрия (читается из драйвера автоматически) ---
-    temperature: float = telemetry(default=0.0, unit="°C", freq="5s", description="Температура")
-    humidity: float = telemetry(default=0.0, unit="%", freq="5s", description="Влажность")
+    # --- Телеметрия (явно читается из драйвера) ---
+    temperature: float = telemetry(default=0.0, unit="°C", description="Температура")
+    humidity: float = telemetry(default=0.0, unit="%", description="Влажность")
 
     # --- Состояние (управляемое, записывается через драйвер) ---
     relay_on: bool = state(default=False, writable=True, description="Состояние реле")
@@ -67,8 +67,8 @@ class ClimateController(Device):
     @command
     async def emergency_stop(self):
         """Аварийная остановка: выключить реле и вентилятор."""
-        self.relay_on = False
-        self.fan_speed = 0
+        await self.relay_on.set(False)
+        await self.fan_speed.set(0)
         # self.node привязывается KamioApp при старте; у standalone-устройства
         # (без приложения) его нет — берём безопасный идентификатор.
         device_id = self.node.device_id if self.node else "standalone"
@@ -79,6 +79,20 @@ class ClimateController(Device):
         """Вызывается после старта узла устройства."""
         await super().on_start(node)
         logger.info(f"ClimateController '{node.device_id}' запущен")
+        if self.driver is not None:
+            self.create_task(self.poll, name="climate-poll", restart=True)
+
+    async def poll(self):
+        driver = self.driver
+        if driver is None:
+            return
+        while True:
+            readings = {}
+            for name in ("temperature", "humidity"):
+                raw = await driver.read(name)
+                readings[name] = raw.get("data") if isinstance(raw, dict) else raw
+            await self.publish_telemetry(readings)
+            await asyncio.sleep(5)
 
 
 # =====================================================================
@@ -282,7 +296,7 @@ async def main():
     await app.start()
 
     # --- Чтение через драйвер (вызывается автоматически для telemetry) ---
-    # Telemetry-поля публикуются автоматически с заданной частотой (freq="5s").
+    # Устройство запускает явный опрос драйвера при старте.
     # Но мы также можем прочитать значение напрямую:
     temp_raw = await climate_driver.read("temperature")
     logger.info(f"Драйвер вернул temperature: {temp_raw}")
@@ -293,7 +307,7 @@ async def main():
     # MockHardwareDriver распознаёт префикс "set_" и обновляет свой state.
     applied = await climate.handle_state({"relay_on": True, "fan_speed": 75})
     logger.info(f"handle_state применил: {applied}")
-    logger.info(f"Текущее состояние: relay_on={climate.relay_on}, fan_speed={climate.fan_speed}")
+    logger.info(f"Текущее состояние: relay_on={climate.relay_on.get()}, fan_speed={climate.fan_speed.get()}")
 
     # --- Вызов команды через handle_command ---
     # handle_command сначала пытается выполнить команду через драйвер
@@ -322,7 +336,7 @@ async def main():
 async def demo_driver_read_via_device():
     """
     Показывает, что handle_state() вызывает driver.execute("set_<field>", ...),
-    а TelemetryMixin автоматически вызывает driver.read() для телеметрии.
+    а устройство явно вызывает driver.read() для телеметрии.
 
     Когда устройство имеет драйвер, изменение writable state-поля через
     handle_state() приводит к вызову driver.execute("set_<field>", {"value": ...}).
@@ -350,7 +364,7 @@ async def demo_driver_read_via_device():
     applied = await device.handle_state({"relay_on": True, "fan_speed": 60})
     logger.info(f"handle_state применил: {applied}")
     logger.info(f"Драйвер state dict: {driver.state}")
-    logger.info(f"Устройство: relay_on={device.relay_on}, fan_speed={device.fan_speed}")
+    logger.info(f"Устройство: relay_on={device.relay_on.get()}, fan_speed={device.fan_speed.get()}")
 
     # Проверяем, что драйвер действительно обновил своё состояние
     relay_val = await driver.read("relay_on")
@@ -396,7 +410,7 @@ async def demo_driver_execute_via_handle_command():
     # только своими транспортными командами (Telnet/Serial/UDP: send/request).
     result = await device.handle_command("emergency_stop", {})
     logger.info(f"handle_command('emergency_stop'): {result}")
-    logger.info(f"Устройство после emergency_stop: relay_on={device.relay_on}, fan_speed={device.fan_speed}")
+    logger.info(f"Устройство после emergency_stop: relay_on={device.relay_on.get()}, fan_speed={device.fan_speed.get()}")
 
     await driver.disconnect()
     logger.info("Демонстрация driver.execute() через handle_command завершена\n")
@@ -513,14 +527,14 @@ async def demo_not_implemented_error():
     logger.info("Вызываем handle_state с PartialDriver (NotImplementedError ожидаем)...")
     applied = await device.handle_state({"relay_on": True, "fan_speed": 50})
     logger.info(f"handle_state применил (fallback в память): {applied}")
-    logger.info(f"Устройство: relay_on={device.relay_on}, fan_speed={device.fan_speed}")
+    logger.info(f"Устройство: relay_on={device.relay_on.get()}, fan_speed={device.fan_speed.get()}")
 
     # handle_command("emergency_stop", {}) → driver.execute вызывает NotImplementedError
     # → handle_command вызывает @command-метод emergency_stop на устройстве
     logger.info("Вызываем handle_command('emergency_stop') с PartialDriver...")
     result = await device.handle_command("emergency_stop", {})
     logger.info(f"handle_command результат (через @command-метод): {result}")
-    logger.info(f"Устройство после emergency_stop: relay_on={device.relay_on}, fan_speed={device.fan_speed}")
+    logger.info(f"Устройство после emergency_stop: relay_on={device.relay_on.get()}, fan_speed={device.fan_speed.get()}")
 
     await driver.disconnect()
     logger.info("Демонстрация NotImplementedError завершена\n")
@@ -709,7 +723,7 @@ async def main():
     await app.start()
 
     # --- Чтение через драйвер (вызывается автоматически для telemetry) ---
-    # Telemetry-поля публикуются автоматически с заданной частотой (freq="5s").
+    # Устройство запускает явный опрос драйвера при старте.
     # Но мы также можем прочитать значение напрямую:
     temp_raw = await climate_driver.read("temperature")
     logger.info(f"Драйвер вернул temperature: {temp_raw}")
@@ -720,7 +734,7 @@ async def main():
     # MockHardwareDriver распознаёт префикс "set_" и обновляет свой state.
     applied = await climate.handle_state({"relay_on": True, "fan_speed": 75})
     logger.info(f"handle_state применил: {applied}")
-    logger.info(f"Текущее состояние: relay_on={climate.relay_on}, fan_speed={climate.fan_speed}")
+    logger.info(f"Текущее состояние: relay_on={climate.relay_on.get()}, fan_speed={climate.fan_speed.get()}")
 
     # --- Вызов команды через handle_command ---
     # handle_command сначала пытается выполнить команду через драйвер

@@ -19,7 +19,7 @@ from typing import (
 
 from kamio.core.device_meta import DeviceMeta
 from kamio.core.envelope import Envelope
-from kamio.core.mixins import TelemetryMixin
+from kamio.core.mixins import TaskManagerMixin
 from kamio.data_fields import Field
 
 if TYPE_CHECKING:
@@ -159,7 +159,7 @@ def rule(
     return wrapper(func)
 
 
-class Device(TelemetryMixin, metaclass=DeviceMeta):
+class Device(TaskManagerMixin, metaclass=DeviceMeta):
     """
     Base class for all Kamio IoT devices.
 
@@ -184,18 +184,20 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
         class SmartLight(Device):
             power:      bool  = state(default=False, writable=True)
             brightness: int   = state(default=100, min=0, max=255)
-            energy_wh:  float = telemetry(unit="Wh", freq="30s")
+            energy_wh:  float = telemetry(unit="Wh")
 
             @command
             async def toggle(self):
-                self.power = not self.power
-                return {"power": self.power}
+                power = not self.power.get()
+                await self.power.set(power)
+                return {"power": power}
     """
 
     Kamio_FIELDS: ClassVar[Dict[str, Field]]
     Kamio_COMMANDS: ClassVar[Dict[str, Any]]
     Kamio_EVENTS: ClassVar[Dict[str, Field]]
     _cached_schema: ClassVar[Optional[Dict[str, Any]]] = None
+    enable_telemetry: bool = True
 
     def __init__(
         self, driver: Optional[BaseDriver] = None, keepalive_interval: float = 30.0, **kwargs
@@ -219,7 +221,7 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
         # Injected by DeviceHandler to decouple Device from KamioApp internals.
         self._on_state_changed: Optional[Callable[[str, str, Any, Any], Awaitable[None]]] = None
         self._on_rules_trigger: Optional[Callable[[str, Dict[str, Any]], Awaitable[None]]] = None
-        self._in_handle_state: bool = False
+        self._field_values: dict[str, Any] = {}
         # Bounded set of our own published state cinds awaiting echo
         # suppression; oldest entries are evicted when the cap is hit.
         self._echo_cache = EchoCache(limit=4096, logger=self.logger)
@@ -230,12 +232,8 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
         # Apply constructor kwargs to matching state/config fields.  This lets
         # callers pass field values directly to add_device() (e.g.
         # ``add_device("ctrl", Controller, target_light_id="hallway_light")``)
-        # without overriding on_init just to read them.  Uses
-        # object.__setattr__ to bypass validation/publication — the node is
-        # not set up yet and these are initial values, not state changes.
-        for key, value in kwargs.items():
-            if key in self.Kamio_FIELDS:
-                object.__setattr__(self, key, value)
+        # without overriding on_init just to read them.
+        self._set_state({key: value for key, value in kwargs.items() if key in self.Kamio_FIELDS})
 
     @property
     def app(self) -> KamioApp:
@@ -286,86 +284,20 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
         """
         return self._echo_cache.consume(cind)
 
-    def __setattr__(self, name: str, value: Any) -> None:
-        """Validate fields and publish state and telemetry changes."""
-        # Internal attributes bypass field logic entirely.
-        if name.startswith("_") or name in ("node", "driver", "logger"):
-            object.__setattr__(self, name, value)
-            return
-
-        field = self.Kamio_FIELDS.get(name)
-        if field is None:
-            object.__setattr__(self, name, value)
-            return
-
-        # The return value carries any type coercion (e.g. "42" → 42.0).
-        value = self._validate_value(field, value)
-        old = self.__dict__.get(name, field.default)
-        self.__dict__[name] = value
-        if field.kind not in ("state", "telemetry") or old == value:
-            return
-        if field.kind == "telemetry" and (
-            not self.enable_telemetry
-            or getattr(self, "_in_telemetry_update", False)
-            or value is None
-            or (isinstance(value, float) and value != value)
-        ):
-            return
-
-        node = getattr(self, "node", None)
-        if node is None:
-            self.logger.warning(
-                f"Cannot publish {field.kind} change for '{name}' without a node; "
-                "change applied locally only."
-            )
-            return
-
-        data = {name: value}
-        if field.kind == "state":
-            env = Envelope.state(source=node.device_id, data=data)
-            self._echo_cache.remember(env.cind)
-            on_rules_trigger = (
-                None if getattr(self, "_in_handle_state", False) else self._on_rules_trigger
-            )
-
-            async def publish_state() -> None:
-                await node.publish(env, retain=True)
-                if on_rules_trigger is not None:
-                    await on_rules_trigger(node.device_id, data)
-
-            coro = publish_state()
-        else:
-            coro = self.publish_telemetry(data)
-
-        try:
-            asyncio.get_running_loop()
-            self.create_task(coro, name=f"publish_{field.kind}_{name}")
-        except RuntimeError:
-            coro.close()
-            self.logger.warning(
-                f"Cannot publish {field.kind} change for '{name}' outside "
-                "an event loop; change applied locally only."
-            )
-
     def _set_state(self, data: Optional[dict] = None, **fields) -> None:
-        """Update state fields silently without publishing to MQTT.
-
-        Use this when mirroring state received from another device,
-        to avoid re-publishing what was already published.
-
-        Accepts either a dict or keyword arguments::
-
-            self._set_state(event.data)
-            self._set_state(power_status=True, brightness=80)
-        """
-        for name, value in (data or fields).items():
-            object.__setattr__(self, name, value)
+        """Mirror values locally without validation, publication or rules."""
+        for name, value in {**(data or {}), **fields}.items():
+            field = self.Kamio_FIELDS.get(name)
+            if field is not None and field.kind == "config":
+                setattr(self, name, value)
+            else:
+                self._field_values[name] = value
 
     def _apply_defaults(self):
-        """Sets initial values for all fields from metadata."""
+        """Initialize ordinary configuration attributes."""
         for name, field in self.Kamio_FIELDS.items():
-            if not hasattr(self, name):
-                object.__setattr__(self, name, field.default)
+            if field.kind == "config" and not hasattr(self, name):
+                setattr(self, name, field.default)
 
     async def on_init(self, **kwargs):
         """Async initialization hook. Connects driver if present.
@@ -383,10 +315,9 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
                 raise
 
     async def on_start(self, node: DeviceNode):
-        """Called by the framework when the device node starts. Starts telemetry loop and keepalive."""
+        """Called by the framework when the device node starts."""
         if not node.is_running:
             return
-        await self.start_telemetry()
         await self._start_keepalive()
         if self._app is not None:
             await self._app.hooks.trigger("on_device_started", self)
@@ -459,11 +390,11 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
     async def reinitialize(self):
         """Stop and restart the device in-place (e.g. after config change).
 
-        Disconnects and reconnects the driver, then restarts telemetry and
-        keepalive loops via ``on_stop`` / ``on_start``.
+        Disconnects and reconnects the driver, then runs the device's
+        ``on_stop`` / ``on_start`` lifecycle hooks.
 
         If the driver fails to reconnect, ``on_start`` is **not** called —
-        starting telemetry/keepalive on a device with a broken driver would
+        starting device tasks with a broken driver would
         produce a stream of errors.  The device remains stopped and the
         exception is re-raised so the caller can handle it.
         """
@@ -486,9 +417,9 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
         field = self.Kamio_FIELDS.get(field_name)
         if not field:
             return None
-        return getattr(
-            self, field_name, field.default if field.kind in ("state", "config") else None
-        )
+        if field.kind == "config":
+            return getattr(self, field_name, field.default)
+        return self._field_values.get(field_name, field.default)
 
     def _validate_value(self, field: Field, value: Any) -> Any:
         """Validates field value. Raises ValueError on failure."""
@@ -545,6 +476,40 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
 
         return value
 
+    async def set_state(self, data: Optional[dict] = None, **fields) -> dict:
+        """Set this device's state. From another device use ``ctx.set_state(...)``."""
+        validated = {}
+        for name, value in {**(data or {}), **fields}.items():
+            field = self.Kamio_FIELDS.get(name)
+            if field is None or field.kind != "state":
+                raise ValueError(f"Unknown state field '{name}'")
+            validated[name] = self._validate_value(field, value)
+        return await self._apply_state_changes(validated)
+
+    async def _apply_state_changes(self, values: dict) -> dict:
+        old_values = {name: self._get_field_value(name) for name in values}
+        changes = {name: value for name, value in values.items() if old_values[name] != value}
+        if not changes:
+            return {}
+
+        self._field_values.update(changes)
+        node = self.node
+        if node is None:
+            self.logger.warning(
+                "Cannot publish state changes without a node; applied locally only."
+            )
+            return changes
+
+        env = Envelope.state(source=node.device_id, data=changes)
+        self._echo_cache.remember(env.cind)
+        await node.publish(env, retain=True)
+        if self._on_state_changed is not None:
+            for name, value in changes.items():
+                await self._on_state_changed(node.device_id, name, old_values[name], value)
+        if self._on_rules_trigger is not None:
+            await self._on_rules_trigger(node.device_id, changes)
+        return changes
+
     async def handle_state(self, data: dict) -> dict:
         """
         Apply a dict of state changes to this device.
@@ -564,8 +529,6 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
         Raises:
             ValueError: If a value fails min/max/choices validation.
         """
-        applied_changes = {}
-        device_id: Optional[str] = self.node.device_id if self.node else None
         validated: Dict[str, Any] = {}
 
         for key, value in data.items():
@@ -586,6 +549,7 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
             # touching the driver or the stored state.
             return {"dry_run": True, "would_apply": validated}
 
+        accepted = {}
         for key, valid_value in validated.items():
             if self.driver:
                 try:
@@ -597,25 +561,9 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
                     self.logger.error(f"Driver execution failed for {key}: {e}")
                     continue  # skip in-memory update if hardware rejected the change
 
-            old_value = getattr(self, key, None)
-            self._in_handle_state = True
-            try:
-                setattr(self, key, valid_value)
-            finally:
-                self._in_handle_state = False
+            accepted[key] = valid_value
 
-            # Only publish and trigger rules for actual changes.
-            if old_value != valid_value:
-                applied_changes[key] = valid_value
-                if self._on_state_changed is not None and device_id is not None:
-                    await self._on_state_changed(device_id, key, old_value, valid_value)
-
-            # MQTT publication for state fields is handled by __setattr__.
-
-        if applied_changes and device_id is not None and self._on_rules_trigger is not None:
-            await self._on_rules_trigger(device_id, applied_changes)
-
-        return applied_changes
+        return await self._apply_state_changes(accepted)
 
     async def handle_config(self, data: dict) -> dict:
         """
@@ -706,7 +654,6 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
                     "type": cls._field_type_name(f),
                     "default": cls._jsonable(f.default),
                     "writable": f.writable,
-                    "freq": f.freq,
                     "unit": getattr(f, "unit", None),
                     "required": getattr(f, "required", False),
                 }
@@ -759,8 +706,33 @@ class Device(TelemetryMixin, metaclass=DeviceMeta):
             timeout=timeout,
         )
 
+    async def publish_telemetry(self, data: Optional[dict] = None, **fields) -> None:
+        """Store telemetry samples and publish any valid values in one message."""
+        values = {}
+        for name, value in {**(data or {}), **fields}.items():
+            field = self.Kamio_FIELDS.get(name)
+            if field is not None:
+                if field.kind != "telemetry":
+                    raise ValueError(f"'{name}' is not a telemetry field")
+                if value is not None and not (isinstance(value, float) and value != value):
+                    value = self._validate_value(field, value)
+            values[name] = value
+        self._field_values.update(values)
+        if not self.enable_telemetry:
+            return
+        valid = {
+            name: value
+            for name, value in values.items()
+            if value is not None and not (isinstance(value, float) and value != value)
+        }
+        if not valid:
+            return
+        if self.node is None:
+            self.logger.warning("Cannot publish telemetry without a node; applied locally only.")
+            return
+        await self._safe_publish(Envelope.telemetry(source=self.node.device_id, data=valid))
+
     async def _safe_publish(self, env: Envelope):
-        """TelemetryMixin publication implementation."""
         if not self.node:
             return
         try:

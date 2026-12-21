@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, FrozenSet, Iterable, Literal, Optional
+from typing import TYPE_CHECKING, Any, FrozenSet, Iterable, Literal, Optional, overload
+
+if TYPE_CHECKING:
+    from kamio.device import Device
 
 _logger = logging.getLogger("Kamio.fields")
 
@@ -21,7 +24,6 @@ class Field:
         python_type: Inferred Python type (set by metaclass).
         description: Human-readable description shown in schemas.
         unit:        Physical unit string, e.g. ``"°C"``, ``"W"`` (telemetry only).
-        freq:        Sampling frequency string, e.g. ``"5s"``, ``"500ms"`` (telemetry only).
         default:     Default value applied on device creation.
         writable:    Whether the field can be set via ``handle_state``.
         min:         Minimum allowed numeric value (inclusive).
@@ -38,7 +40,6 @@ class Field:
 
     # Telemetry specific
     unit: str = ""
-    freq: str = ""
 
     # State specific
     default: Any = None
@@ -53,11 +54,86 @@ class Field:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+class StateHandle:
+    def __init__(self, device: Device, name: str) -> None:
+        self._device = device
+        self._name = name
+
+    def get(self) -> Any:
+        """Read this device's state. For another device use ``ctx.get_state(device_id, field)``."""
+        return self._device._get_field_value(self._name)
+
+    async def set(self, value: Any) -> None:
+        """Set this device's state. For another device use ``await ctx.set_state(device_id, field=value)``."""
+        await self._device.set_state({self._name: value})
+
+
+class TelemetryHandle:
+    def __init__(self, device: Device, name: str) -> None:
+        self._device = device
+        self._name = name
+
+    def get(self) -> Any:
+        """Read the last supplied value or the field default."""
+        return self._device._get_field_value(self._name)
+
+    async def publish(self, value: Any) -> None:
+        """Record and publish a sample."""
+        await self._device.publish_telemetry({self._name: value})
+
+
+@dataclass(frozen=True)
+class State(Field):
+    """State declaration with explicit local reads and writes."""
+
+    kind: Literal["telemetry", "state", "event", "config"] = "state"
+
+    @overload
+    def __get__(self, device: None, owner: type | None = None) -> State: ...
+
+    @overload
+    def __get__(self, device: Device, owner: type | None = None) -> StateHandle: ...
+
+    def __get__(self, device: Device | None, owner: type | None = None) -> State | StateHandle:
+        return self if device is None else StateHandle(device, self.name)
+
+    def __set__(self, device: Device, value: Any) -> None:
+        raise AttributeError(
+            f"Cannot assign directly to state field '{self.name}'. Inside this device use "
+            f"'await self.{self.name}.set(value)'; from another device or rule use "
+            f"'await ctx.set_state(device_id, {self.name}=value)'."
+        )
+
+
+@dataclass(frozen=True)
+class Telemetry(Field):
+    """Telemetry declaration with explicit sample publication."""
+
+    kind: Literal["telemetry", "state", "event", "config"] = "telemetry"
+    writable: bool = False
+
+    @overload
+    def __get__(self, device: None, owner: type | None = None) -> Telemetry: ...
+
+    @overload
+    def __get__(self, device: Device, owner: type | None = None) -> TelemetryHandle: ...
+
+    def __get__(
+        self, device: Device | None, owner: type | None = None
+    ) -> Telemetry | TelemetryHandle:
+        return self if device is None else TelemetryHandle(device, self.name)
+
+    def __set__(self, device: Device, value: Any) -> None:
+        raise AttributeError(
+            f"Cannot assign directly to telemetry field '{self.name}'. "
+            f"Use 'await self.{self.name}.publish(value)'."
+        )
+
+
 def telemetry(
     default: Any = None,
     *,
     unit: str = "",
-    freq: str = "",
     description: str = "",
     min: Optional[float] = None,
     max: Optional[float] = None,
@@ -68,14 +144,12 @@ def telemetry(
     Declare a read-only telemetry field on a :class:`Device`.
 
     Telemetry represents data *produced* by the device (sensor readings,
-    counters, etc.). It is published to MQTT when assigned a new value and
-    at the specified frequency. Use ``freq="0s"`` for assignment-only
-    publication without a periodic task. It cannot be set via ``handle_state``.
+    counters, etc.). Use ``await self.<field>.publish(value)`` to send a sample.
+    It cannot be set via ``handle_state``.
 
     Args:
         default:     Initial value before the first real reading.
         unit:        Physical unit string, e.g. ``"°C"``, ``"lux"``.
-        freq:        Publish frequency, e.g. ``"5s"``, ``"500ms"``, ``"1m"``.
         description: Human-readable field description.
         min:         Lower bound for validation warnings.
         max:         Upper bound for validation warnings.
@@ -85,15 +159,15 @@ def telemetry(
     Example::
 
         class EnvSensor(Device):
-            temperature: float = telemetry(default=0.0, unit="°C", freq="10s")
-            humidity:    float = telemetry(default=0.0, unit="%",  freq="10s")
+            temperature: float = telemetry(default=0.0, unit="°C")
+            humidity:    float = telemetry(default=0.0, unit="%")
     """
-    return Field(
-        kind="telemetry",
+    if "freq" in metadata:
+        raise TypeError("telemetry() no longer accepts freq; use await self.<field>.publish(value)")
+    return Telemetry(
         default=default,
         writable=False,
         unit=unit,
-        freq=freq,
         description=description,
         min=min,
         max=max,
@@ -137,8 +211,7 @@ def state(
             brightness: int  = state(default=100, min=0, max=255, writable=True)
             mode:       str  = state(default="auto", choices=("auto", "manual"))
     """
-    return Field(
-        kind="state",
+    return State(
         default=default,
         writable=writable,
         description=description,
@@ -188,76 +261,3 @@ def config(default: Any = None, **metadata: Any) -> Any:
             unit:     str   = config(default="C")
     """
     return Field(kind="config", default=default, writable=True, metadata=metadata)
-
-
-def parse_freq(freq: Any) -> float:
-    """
-    Parse a human-readable frequency string into seconds (float).
-
-    Supported suffixes: ``ms`` (milliseconds), ``s`` (seconds),
-    ``m`` (minutes), ``h`` (hours).  Plain numbers are treated as seconds.
-    ``None`` and empty string return ``0.0`` (treated as "telemetry disabled").
-
-    Args:
-        freq: Frequency value — a string like ``"5s"``, ``"500ms"``,
-              ``"1m"``, an ``int``/``float`` (already in seconds), or ``None``.
-
-    Returns:
-        Duration in seconds as a non-negative ``float``. ``0.0`` disables
-        telemetry for the field.
-
-    Raises:
-        ValueError: If ``freq`` is a non-empty string that cannot be parsed,
-                    or if the resulting duration is negative.
-
-    Examples::
-
-        parse_freq("500ms")  # → 0.5
-        parse_freq("5s")     # → 5.0
-        parse_freq("2m")     # → 120.0
-        parse_freq(10)       # → 10.0
-        parse_freq(None)     # → 0.0
-    """
-    if freq is None:
-        return 0.0
-
-    if isinstance(freq, (int, float)):
-        seconds = float(freq)
-        if seconds < 0:
-            raise ValueError(f"Frequency cannot be negative, got {freq!r}")
-        return seconds
-
-    if not isinstance(freq, str):
-        raise ValueError(f"Cannot parse frequency from {type(freq).__name__}: {freq!r}")
-
-    freq = freq.lower().strip()
-    if not freq:
-        return 0.0
-
-    multipliers = {
-        "ms": 1.0 / 1000.0,
-        "s": 1.0,
-        "m": 60.0,
-        "h": 3600.0,
-    }
-    for suffix, multiplier in multipliers.items():
-        if freq.endswith(suffix):
-            try:
-                seconds = float(freq[: -len(suffix)]) * multiplier
-            except ValueError:
-                raise ValueError(
-                    f"Failed to parse frequency {freq!r}: invalid numeric value before suffix {suffix!r}"
-                )
-            if seconds < 0:
-                raise ValueError(f"Frequency cannot be negative, got {freq!r}")
-            return seconds
-    try:
-        seconds = float(freq)
-    except ValueError:
-        raise ValueError(
-            f"Failed to parse frequency {freq!r}; expected numeric value with "
-            f"unit suffix 'ms', 's', 'm', 'h' (e.g. '500ms', '5s', '2m', '1h')"
-        )
-    if seconds < 0:
-        raise ValueError(f"Frequency cannot be negative, got {freq!r}")
-    return seconds

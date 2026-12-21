@@ -17,7 +17,7 @@ Kamio/
       custom_nodes.py         #   CustomNodeFacadeMixin — register/list custom nodes
       hooks_events.py         #   HookEventFacadeMixin — hooks + event_bus shortcuts
   device.py                   # Device + @command
-  data_fields.py              # Field, state(), telemetry(), event(), config(), parse_freq()
+  data_fields.py              # Field, state(), telemetry(), event(), config()
   config.py                   # Config — JSON file + Kamio_* env variables
   discovery.py                # HADiscovery — Home Assistant MQTT Discovery (lazy)
   core/
@@ -32,7 +32,7 @@ Kamio/
     custom_nodes.py           # CustomNode ABC + CustomNodeManager
     handlers.py               # DeviceHandler — dispatcher: Envelope → Device
     hooks.py                  # HooksManager — lifecycle hooks
-    mixins.py                 # TelemetryMixin, TaskManagerMixin
+    mixins.py                 # TaskManagerMixin
     mqtt_connection.py        # MqttConnection — gmqtt client with auto-reconnect
     mqtt_nodes.py             # BaseNode, ServerNode, DeviceNode
     registry.py               # DeviceRegistry — registry of classes and instances
@@ -78,7 +78,6 @@ tests/
 | `DeviceRegistry` | `core/registry.py` | Stores device classes (`_classes`) and instances (`_instances`) |
 | `Envelope` | `core/envelope.py` | JSON wrapper for MQTT message: source, target, type, data, cind |
 | `BaseDriver` | `drivers/base.py` | Driver interface: `connect`, `disconnect`, `execute`, `read` |
-| `TelemetryMixin` | `core/mixins.py` | Periodic telemetry publishing on a schedule (`freq`) |
 | `TaskManagerMixin` | `core/mixins.py` | Creation, tracking, and cancellation of `asyncio.Task` |
 | `Config` | `config.py` | Configuration from JSON file and `Kamio_*` environment variables |
 | `HADiscovery` | `discovery.py` | Lazy-init: created only when `enable_ha_discovery()` is called |
@@ -123,7 +122,7 @@ app.start()
   └── mqtt_conn.connect()
   └── ServerNode.start() → subscribe("Kamio/v1/0/#", "Kamio/v1/all/#")
   └── DeviceNode.start() → subscribe("Kamio/v1/{id}/#", "Kamio/v1/all/#")
-                        → Device.on_start() → start_telemetry()
+                        → Device.on_start()
   └── RuleEngine.start() → interval rules → asyncio.Task
   └── CustomNodeManager.start_all()
   └── hooks.trigger('on_after_start')
@@ -180,7 +179,7 @@ Topic format: `Kamio/v1/{id}/{type}`. `topics.parse()` parses only the current f
 
 ```python
 state(default, writable, min, max, choices)  # readable and controllable state
-telemetry(unit, freq)                        # periodically sent data (read-only)
+telemetry(unit)                              # explicitly published sensor readings
 config(default)                              # configuration parameters (always writable)
 event(description)                           # events (emit-only, not stored)
 ```
@@ -284,7 +283,7 @@ Missing addressing params in `read()` raise `NotImplementedError` too, so a bare
 
 - All I/O is `async/await`, no blocking calls in the event loop
 - MQTT callbacks run inside the gmqtt asyncio event loop; no additional thread safety is needed
-- Telemetry — separate `asyncio.Task` per group of fields with the same `freq`
+- Telemetry is explicitly published by the device. Optional polling runs in a tracked device task.
 - Interval rules — separate `asyncio.Task` in `RuleEngine`
 - Shutdown — `asyncio.wait_for(..., timeout=5.0)` for each stage
 - `TaskManagerMixin.cancel_all_tasks()` — safe cancellation of all device tasks

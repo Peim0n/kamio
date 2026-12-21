@@ -233,7 +233,7 @@ async def main():
     logger.info("=== Демонстрация: изменяем count ===")
 
     for i in range(1, 8):
-        counter.count = i
+        await counter.count.set(i)
         await asyncio.sleep(0.5)
 
     # --- Дополнительные демонстрации ---

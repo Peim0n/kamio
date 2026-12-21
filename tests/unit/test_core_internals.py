@@ -18,10 +18,9 @@ from kamio import Device, KamioApp, command, config, event, state, telemetry
 from kamio.core.custom_nodes import CustomNode, CustomNodeManager
 from kamio.core.envelope import SERVER_ID, Envelope, EnvelopeType
 from kamio.core.handlers import DeviceHandler
-from kamio.core.mixins import TaskManagerMixin, TelemetryMixin
+from kamio.core.mixins import TaskManagerMixin
 from kamio.core.mqtt_nodes import BROADCAST_ID, BaseNode, DeviceNode, ServerNode
 from kamio.core.state import StateManager
-from kamio.data_fields import Field, parse_freq
 
 # ---------------------------------------------------------------------------
 # Test fixtures / helper device classes
@@ -32,15 +31,15 @@ class Light(Device):
     power: bool = state(default=False, writable=True)
     brightness: int = state(default=100, min=0, max=255, writable=True)
     mode: str = state(default="auto", choices=("auto", "manual"))
-    temp: float = telemetry(default=20.0, unit="C", freq="5s")
-    nofreq: float = telemetry(default=0.0, freq="")
+    temp: float = telemetry(default=20.0, unit="C")
+    nofreq: float = telemetry(default=0.0)
     host: str = config(default="localhost")
     button: str = event(description="button press")
 
     @command
     async def toggle(self):
-        self.power = not self.power
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        return {"power": self.power.get()}
 
     @command
     async def with_node(self, node, app):
@@ -235,7 +234,7 @@ class TestEnvelope:
 
 
 # ---------------------------------------------------------------------------
-# Mixins tests (TaskManagerMixin / TelemetryMixin)
+# Mixins tests (TaskManagerMixin)
 # ---------------------------------------------------------------------------
 
 
@@ -349,335 +348,6 @@ class TestTaskManagerMixin:
         with pytest.raises(TypeError, match="requires a coroutine factory"):
             mgr.create_task(coro, restart=True)
         assert not mgr._bg_tasks
-
-
-class TestTelemetryMixin:
-    @pytest.mark.asyncio
-    async def test_start_telemetry_disabled(self):
-        class Dev(TelemetryMixin):
-            enable_telemetry = False
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.disabled")
-        d.node = MagicMock()
-        d.node.is_running = True
-        await d.start_telemetry()  # should return early
-        assert len(d._bg_tasks) == 0
-
-    @pytest.mark.asyncio
-    async def test_start_telemetry_no_node(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.nonode")
-        d.node = None
-        await d.start_telemetry()
-        assert len(d._bg_tasks) == 0
-
-    @pytest.mark.asyncio
-    async def test_start_telemetry_node_not_running(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.notrunning")
-        d.node = MagicMock()
-        d.node.is_running = False
-        await d.start_telemetry()
-        assert len(d._bg_tasks) == 0
-
-    @pytest.mark.asyncio
-    async def test_start_telemetry_already_started(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {
-                "temp": Field(name="temp", kind="telemetry", freq="5s"),
-            }
-
-        d = Dev("test.tm.already")
-        d.node = MagicMock()
-        d.node.device_id = "d1"
-        d.node.is_running = True
-
-        # Pre-seed a telemetry task to simulate already-running scheduler.
-        async def _noop():
-            pass
-
-        fake = asyncio.create_task(_noop(), name="telemetry_5.0")
-        d._bg_tasks.add(fake)
-        await d.start_telemetry()
-        # The old task should be cancelled and replaced (or just left running).
-        # Either way, no crash.
-        fake.cancel()
-        try:
-            await fake
-        except asyncio.CancelledError:
-            pass
-
-    @pytest.mark.asyncio
-    async def test_start_telemetry_groups_fields_by_freq(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {
-                "a": Field(name="a", kind="telemetry", freq="5s"),
-                "b": Field(name="b", kind="telemetry", freq="5s"),
-                "c": Field(name="c", kind="telemetry", freq="10s"),
-                "d": Field(name="d", kind="telemetry", freq=""),
-            }
-
-        d = Dev("test.tm.groups")
-        d.node = MagicMock()
-        d.node.device_id = "d1"
-        d.node.is_running = True
-        d._safe_publish = AsyncMock()
-        await d.start_telemetry()
-        names = {t.get_name() for t in d._bg_tasks}
-        assert "telemetry_5.0" in names
-        assert "telemetry_10.0" in names
-        await d.cancel_all_tasks()
-
-    @pytest.mark.asyncio
-    async def test_start_telemetry_caps_freq_to_min(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {
-                "fast": Field(name="fast", kind="telemetry", freq="1ms"),
-            }
-
-        d = Dev("test.tm.cap")
-        d.node = MagicMock()
-        d.node.device_id = "d1"
-        d.node.is_running = True
-        d._safe_publish = AsyncMock()
-        # _get_min_freq default 0.1 -> 0.001s should be capped to 0.1
-        await d.start_telemetry()
-        names = {t.get_name() for t in d._bg_tasks}
-        assert "telemetry_0.1" in names
-        await d.cancel_all_tasks()
-
-    @pytest.mark.asyncio
-    async def test_start_telemetry_invalid_freq_raises(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {
-                "bad": Field(name="bad", kind="telemetry", freq="invalid"),
-            }
-
-        d = Dev("test.tm.bad")
-        d.node = MagicMock()
-        d.node.device_id = "d1"
-        d.node.is_running = True
-        with pytest.raises(ValueError):
-            await d.start_telemetry()
-
-    @pytest.mark.asyncio
-    async def test_telemetry_scheduler_publishes_data(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.sched")
-        d.node = MagicMock()
-        d.node.device_id = "d1"
-        d.node.is_running = True
-        d.handle_telemetry_update = AsyncMock(return_value={"temp": 22.0})
-        d.publish_telemetry = AsyncMock()
-
-        task = d.create_task(d._telemetry_scheduler(["temp"], 0.01), name="telemetry_0.01")
-        assert await wait_until(lambda: d.publish_telemetry.await_count >= 1, timeout=2.0)
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        d.handle_telemetry_update.assert_awaited()
-        d.publish_telemetry.assert_awaited()
-
-    @pytest.mark.asyncio
-    async def test_telemetry_scheduler_skips_when_no_data(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.nodata")
-        d.node = MagicMock()
-        d.node.device_id = "d1"
-        d.node.is_running = True
-        d.handle_telemetry_update = AsyncMock(return_value=None)
-        d.publish_telemetry = AsyncMock()
-
-        task = d.create_task(d._telemetry_scheduler(["temp"], 0.01), name="telemetry_0.01")
-        # The scheduler runs at least once and finds no data to publish.
-        assert await wait_until(lambda: d.handle_telemetry_update.await_count >= 1, timeout=2.0)
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        d.publish_telemetry.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_telemetry_scheduler_handles_exception(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.err")
-        d.node = MagicMock()
-        d.node.device_id = "d1"
-        d.node.is_running = True
-        d.handle_telemetry_update = AsyncMock(side_effect=RuntimeError("boom"))
-        d.publish_telemetry = AsyncMock()
-
-        task = d.create_task(d._telemetry_scheduler(["temp"], 0.01), name="telemetry_0.01")
-        # The scheduler ran at least one tick that raised the error.
-        assert await wait_until(lambda: d.handle_telemetry_update.await_count >= 1, timeout=2.0)
-        d.node.is_running = False
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        # Should not have published and should not have crashed the test
-        d.publish_telemetry.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_telemetry_scheduler_stops_when_node_stops(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.stop")
-        d.node = MagicMock()
-        d.node.device_id = "d1"
-        d.node.is_running = True
-        d.handle_telemetry_update = AsyncMock(return_value={"x": 1})
-        d.publish_telemetry = AsyncMock()
-
-        task = d.create_task(d._telemetry_scheduler(["x"], 0.01), name="telemetry_0.01")
-        assert await wait_until(lambda: d.handle_telemetry_update.await_count >= 1, timeout=2.0)
-        d.node.is_running = False
-        assert await wait_until(lambda: task.done(), timeout=2.0)
-
-    @pytest.mark.asyncio
-    async def test_read_telemetry_value_no_driver(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.read")
-        d.driver = None
-        assert await d.read_telemetry_value("x") is None
-
-    @pytest.mark.asyncio
-    async def test_read_telemetry_value_with_driver(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.read2")
-        d.driver = MagicMock()
-        d.driver.read = AsyncMock(return_value=42)
-        assert await d.read_telemetry_value("x") == 42
-
-    @pytest.mark.asyncio
-    async def test_handle_telemetry_update_from_attribute(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.attr")
-        d.driver = None
-        d.temp = 25.0
-        data = await d.handle_telemetry_update(["temp"])
-        assert data == {"temp": 25.0}
-
-    @pytest.mark.asyncio
-    async def test_handle_telemetry_update_skips_none_and_nan(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.nan")
-        d.driver = None
-        d.good = 1
-        d.nan_val = float("nan")
-        d.none_val = None
-        data = await d.handle_telemetry_update(["good", "nan_val", "none_val", "missing"])
-        assert data == {"good": 1}
-
-    @pytest.mark.asyncio
-    async def test_handle_telemetry_update_driver_read_fails(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.driverfail")
-        d.driver = MagicMock()
-        d.driver.read = AsyncMock(side_effect=RuntimeError("read fail"))
-        d.fallback = 5
-        data = await d.handle_telemetry_update(["fallback"])
-        assert data == {"fallback": 5}
-
-    @pytest.mark.asyncio
-    async def test_handle_telemetry_update_returns_none_when_empty(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.empty")
-        d.driver = None
-        data = await d.handle_telemetry_update(["missing"])
-        assert data is None
-
-    @pytest.mark.asyncio
-    async def test_publish_telemetry_with_node(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.pub")
-        d.node = MagicMock()
-        d.node.device_id = "d1"
-        d._safe_publish = AsyncMock()
-        await d.publish_telemetry({"x": 1})
-        d._safe_publish.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_publish_telemetry_no_node(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.pubnone")
-        d.node = None
-        # Should not raise
-        await d.publish_telemetry({"x": 1})
-
-    @pytest.mark.asyncio
-    async def test_safe_publish_default_is_noop(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.noop")
-        env = Envelope.telemetry(source="d", data={})
-        await d._safe_publish(env)  # default impl is a no-op
-
-    @pytest.mark.asyncio
-    async def test_start_telemetry_missing_fields_raises(self):
-        class Dev(TelemetryMixin):
-            pass
-
-        d = Dev("test.tm.nofields")
-        d.node = MagicMock()
-        d.node.device_id = "d1"
-        d.node.is_running = True
-        with pytest.raises(AttributeError):
-            await d.start_telemetry()
-
-    def test_get_min_freq_default(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.minfreq")
-        assert d._get_min_freq() == 0.1
-
-    def test_get_min_freq_from_config(self):
-        class Dev(TelemetryMixin):
-            Kamio_FIELDS = {}
-
-        d = Dev("test.tm.minfreq2")
-        d._app = MagicMock()
-        d._app.config.get.return_value = 0.5
-        assert d._get_min_freq() == 0.5
-
-
-# ---------------------------------------------------------------------------
-# mqtt_nodes tests
-# ---------------------------------------------------------------------------
 
 
 class TestBaseNode:
@@ -1114,7 +784,7 @@ class TestDeviceHandler:
         device, node, handler, sm = setup
         env = Envelope.command(source="0", target="light1", method="toggle")
         await handler(env)
-        assert device.power is True
+        assert device.power.get() is True
         # An ack should have been published
         assert len(node.mqtt.published) >= 1
 
@@ -1123,7 +793,7 @@ class TestDeviceHandler:
         device, node, handler, sm = setup
         env = Envelope.command(source="0", target="light1", method="toggle")
         await handler._handle_command(env)
-        assert device.power is True
+        assert device.power.get() is True
 
     @pytest.mark.asyncio
     async def test_handle_command_falsy_result_preserved(self, setup):
@@ -1174,9 +844,8 @@ class TestDeviceHandler:
         """An echo of our own publish is consumed: no apply, no ACK (SCAN-30)."""
         device, node, handler, sm = setup
         node.mqtt.published.clear()
-        # Real assignment registers the cind and publishes the envelope.
-        device.power = True
-        await asyncio.sleep(0)  # let the publish task run
+        # Explicit state update registers the cind and publishes the envelope.
+        await device.power.set(True)
         assert len(node.mqtt.published) == 1
         echo_env = Envelope.from_json(node.mqtt.published[-1][1])
         node.mqtt.published.clear()
@@ -1196,24 +865,24 @@ class TestDeviceHandler:
         device._echo_cache.remember(env.cind)
 
         await handler._handle_state(env)  # suppressed as own echo
-        assert device.power is False
+        assert device.power.get() is False
 
         await handler._handle_state(env)  # no longer an echo -> applied
-        assert device.power is True
+        assert device.power.get() is True
 
     @pytest.mark.asyncio
     async def test_handle_state_normal(self, setup):
         device, node, handler, sm = setup
         env = Envelope.state(source="0", data={"power": True})
         await handler._handle_state(env)
-        assert device.power is True
+        assert device.power.get() is True
         assert len(node.mqtt.published) >= 1
 
     @pytest.mark.asyncio
     async def test_handle_state_no_change_sends_empty_ack(self, setup):
         """A no-op state update still gets a STATE_ACK with empty result (SCAN-30)."""
         device, node, handler, sm = setup
-        device.power = True
+        await device.power.set(True)
         await asyncio.sleep(0)
         node.mqtt.published.clear()
 
@@ -1843,7 +1512,7 @@ class TestSetFieldCommandRouting:
         _, payload, _, _ = node.mqtt.published[-1]
         ack = Envelope.from_json(payload)
         assert ack.data["status"] == "error"
-        assert device.temp == 20.0  # unchanged
+        assert device.temp.get() == 20.0  # unchanged
 
     @pytest.mark.asyncio
     async def test_set_config_field_sends_error_ack(self, mock_mqtt):

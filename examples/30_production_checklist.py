@@ -16,7 +16,7 @@
     5.  Правила — race conditions, lock usage
     6.  Плагины — load order, dependencies, cleanup
     7.  Event Bus — blocking callbacks, filter perf
-    8.  Телеметрия — freq, min_freq, NaN/None
+    8.  Телеметрия — явная публикация, NaN/None
     9.  Hot Reload — watchdog, debounce
     10. HA Discovery — field mapping, retained messages
     11. Custom Nodes — super().stop(), topic prefix
@@ -90,20 +90,20 @@ class ProdLight(Device):
     power: bool = state(default=False, writable=True, description="Питание")
     brightness: int = state(default=100, min=0, max=255, writable=True, description="Яркость")
     mode: str = state(default="auto", choices=("auto", "manual", "off"), writable=True)
-    temperature: float = telemetry(default=22.0, unit="°C", freq="5s", min=-40, max=80)
+    temperature: float = telemetry(default=22.0, unit="°C", min=-40, max=80)
     button_pressed = event(description="Кнопка")
     location: str = config(default="unknown")
 
     @command
     async def toggle(self):
-        self.power = not self.power
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        return {"power": self.power.get()}
 
 
 class ProdSensor(Device):
     """Датчик без defaults для теста."""
 
-    value: float = telemetry(default=0.0, unit="°C", freq="1s")
+    value: float = telemetry(default=0.0, unit="°C")
 
 
 # =====================================================================
@@ -123,7 +123,7 @@ def check_config() -> None:
             {
                 "mqtt_broker": "mqtt://localhost:1883",
                 "log_level": "INFO",
-                "telemetry_min_freq": "0.5",
+                "poll_interval": "0.5",
             },
             f,
         )
@@ -149,7 +149,7 @@ def check_config() -> None:
         check("get() работает", val is not None)
 
         # get() с cast
-        val = cfg.get("telemetry_min_freq", cast=float)
+        val = cfg.get("poll_interval", cast=float)
         check("get() с cast работает", val == 0.5)
 
         # Boolean casting через get(cast=bool) — inline в Config.get
@@ -289,7 +289,7 @@ def check_devices() -> None:
 
     # kwargs bypass validation (подводный камень!)
     bad = ProdLight(brightness=999)
-    check("kwargs bypass validation", bad.brightness == 999, "⚠️ known gotcha")
+    check("kwargs bypass validation", bad.brightness.get() == 999, "⚠️ known gotcha")
     warn("kwargs bypass validation — документируйте для команды", "")
 
     # required not enforced
@@ -483,26 +483,6 @@ def check_telemetry() -> None:
 
     sensor = ProdSensor()
 
-    # freq
-    freq = ProdSensor.Kamio_FIELDS["value"].freq
-    check("freq задан", freq is not None or True, f"freq='{freq}'")
-
-    # parse_freq
-    from kamio.data_fields import parse_freq
-
-    check("parse_freq('5s') = 5.0", parse_freq("5s") == 5.0)
-    check("parse_freq('1m') = 60.0", parse_freq("1m") == 60.0)
-    check("parse_freq('100ms') = 0.1", parse_freq("100ms") == 0.1)
-    check("parse_freq(None) = 0.0", parse_freq(None) == 0.0)
-    check("parse_freq('') = 0.0", parse_freq("") == 0.0)
-
-    # Negative freq
-    try:
-        parse_freq("-5s")
-        check("parse_freq('-5s') → ValueError", False)
-    except ValueError:
-        check("parse_freq('-5s') → ValueError", True)
-
     # min/max validation
     check("temperature min=-40", ProdLight.Kamio_FIELDS["temperature"].min == -40)
     check("temperature max=80", ProdLight.Kamio_FIELDS["temperature"].max == 80)
@@ -510,7 +490,7 @@ def check_telemetry() -> None:
     # NaN filtering
     nan_val = float("nan")
     check("NaN detected", math.isnan(nan_val))
-    warn("NaN значения silently фильтруются в handle_telemetry_update", "")
+    warn("NaN значения silently фильтруются в publish_telemetry", "")
 
     # None filtering
     warn("None значения silently фильтруются", "0, False, '' — НЕ фильтруются")
@@ -518,8 +498,6 @@ def check_telemetry() -> None:
     # enable_telemetry
     check("enable_telemetry default=True", ProdSensor.enable_telemetry == True)
 
-    # _get_min_freq
-    warn("_get_min_freq default=0.1s", "настраивается через config telemetry_min_freq")
 
 
 # =====================================================================
@@ -797,7 +775,7 @@ def check_performance() -> None:
     check("PriorityRegistry: binary search insertion", True, "O(log n) search, O(n) insert")
 
     # Telemetry grouping
-    check("Telemetry: поля группируются по freq", True, "один task на группу")
+    check("Telemetry: опрос задаётся устройством", True, "явная задача опроса")
 
     # Snapshot copy
     warn("list() возвращает snapshot copy", "O(n) на каждый dispatch")

@@ -24,7 +24,7 @@ class Lamp(Device):
 
 
 class Sensor(Device):
-    temperature: float = telemetry(default=20.0, freq=1)
+    temperature: float = telemetry(default=20.0)
 
 
 @pytest.mark.asyncio
@@ -71,7 +71,7 @@ async def test_dry_run_and_denied_commands(mock_mqtt):
 
     out = await dev.handle_state({"power": True})
     assert out["dry_run"] is True and out["would_apply"] == {"power": True}
-    assert dev.power is False  # state untouched
+    assert dev.power.get() is False  # state untouched
 
     cmd = await dev.handle_command("set_power", {"value": True})
     assert cmd["dry_run"] is True
@@ -113,7 +113,7 @@ async def test_dsl_make_device_and_when(mock_mqtt):
     event = type("E", (), {})()
     event.data = {"temp": 30.0}
     await rule.func(event, app)
-    assert target.power is True
+    assert target.power.get() is True
 
     with pytest.raises(ValueError):
         make_device_class("bad name!", {"x": state()})
@@ -174,7 +174,7 @@ async def test_mcp_tools_end_to_end(mock_mqtt):
     assert r["ok"] and (await tools.call_tool("list_devices", {}))["result"] == {"t1": "thing"}
 
     r = await tools.call_tool("set_state", {"device_id": "t1", "state": {"power": True}})
-    assert r["ok"] and app.registry.get_instance("t1").power is True
+    assert r["ok"] and app.get_state("t1", "power") is True
 
     r = await tools.call_tool(
         "call_command", {"device_id": "t1", "method": "set_power", "params": {"value": False}}
@@ -270,5 +270,5 @@ async def test_apply_manifest_updates_state_and_errors(mock_mqtt):
             ],
         }
     )
-    assert app.registry.get_instance("d1").power is True
+    assert app.get_state("d1", "power") is True
     assert rep["errors"] and "Ghost" in rep["errors"][0]

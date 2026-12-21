@@ -135,7 +135,7 @@ class IntrospectionMixin:
                     report["devices"]["updated"].append(did)
                 if existing is not None:
                     if dspec.get("state"):
-                        await existing.handle_state(dspec["state"])
+                        await self.set_state(did, dspec["state"])
                     if dspec.get("config"):
                         await existing.handle_config(dspec["config"])
             except Exception as e:

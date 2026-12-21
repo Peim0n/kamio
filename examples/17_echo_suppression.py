@@ -4,13 +4,13 @@
 
 ГЛУБОКОЕ ПОГРУЖЕНИЕ для разработчиков фреймворка.
 
-Когда устройство меняет состояние напрямую (``self.power = True``), Kamio
+Когда устройство меняет состояние напрямую (``await self.power.set(True)``), Kamio
 публикует новое состояние в MQTT.  Многие брокеры (с retain=1 или loopback
 подпиской) возвращают это сообщение обратно — «эхо».  Без подавления эха
 устройство получило бы своё же сообщение и применило его повторно.
 
 Механизм подавления эха:
-  - При ``__setattr__`` для state-поля создаётся Envelope с уникальным ``cind``.
+  - При ``StateHandle.set`` для state-поля создаётся Envelope с уникальным ``cind``.
   - ``cind`` добавляется в ``_echo_cache`` (OrderedDict) ДО публикации.
   - Когда эхо возвращается через ``DeviceHandler._handle_state``, вызывается
     ``EchoCache.consume(cind)``.  Если cind найден — сообщение игнорируется
@@ -21,9 +21,7 @@
     1. Прямое присваивание state вызывает публикацию MQTT ТОЛЬКО если self.node
        существует (не None).  Без node изменение применяется локально, но не
        публикуется — логируется warning.
-    2. Если нет event loop (``RuntimeError`` от ``get_running_loop``), корутина
-       публикации закрывается через ``coro.close()``.  Изменение применяется
-       локально, но НЕ публикуется.  Логируется warning.
+    2. Прямое присваивание вызывает AttributeError с подсказкой использовать set().
     3. Кэш эха ``_echo_cache`` ограничен 4096 записями.  При переполнении
        самые старые cinds вытесняются → подавление эха перестаёт работать для
        вытесненных cinds и логируется warning.  Это может произойти при массовом
@@ -39,7 +37,7 @@
     6. ``consume(cind)`` удаляет cind атомарно с проверкой: второе эхо с тем
        же cind (дубликат брокера) подавлено НЕ будет.
     7. ``_set_state`` полностью обходит подавление эха — использует
-       ``object.__setattr__`` напрямую.  Изменение применяется без публикации
+       ``_field_values`` напрямую.  Изменение применяется без публикации
        и без добавления cind в кэш.
     8. Обнаружить сбой подавления эха можно проверив ``_echo_cache``:
        если кэш растёт без очистки, эхо не приходит (брокер не
@@ -75,7 +73,7 @@ class EchoDevice(Device):
 
 
 # =====================================================================
-# 1. Прямое присваивание БЕЗ node — изменение локально, публикации нет
+# 1. Явное обновление БЕЗ node — изменение локально, публикации нет
 # =====================================================================
 
 async def test_assignment_without_node():
@@ -83,10 +81,10 @@ async def test_assignment_without_node():
     dev = EchoDevice()
 
     # НЕПРАВИЛЬНО: ожидать, что cind попадёт в кэш без node
-    dev.power = True
+    await dev.power.set(True)
 
     # Утверждение: значение изменилось локально
-    assert dev.power is True, "Значение должно примениться локально"
+    assert dev.power.get() is True, "Значение должно примениться локально"
 
     # Утверждение: node нет → cind НЕ добавлен в кэш эха
     assert len(dev._echo_cache) == 0, "Без node cind не должен добавляться в _echo_cache"
@@ -96,11 +94,11 @@ async def test_assignment_without_node():
 
 
 # =====================================================================
-# 2. Прямое присваивание С node — cind добавляется в кэш, публикация идёт
+# 2. Явное обновление С node — cind добавляется в кэш, публикация идёт
 # =====================================================================
 
 async def test_assignment_with_node():
-    """С node cind добавляется в кэш и создаётся задача публикации."""
+    """С node cind добавляется в кэш и публикуется состояние."""
     dev = EchoDevice()
 
     # Создаём mock node с AsyncMock для publish
@@ -109,17 +107,17 @@ async def test_assignment_with_node():
     mock_node.publish = AsyncMock()
     dev.node = mock_node
 
-    dev.power = True
+    await dev.power.set(True)
 
     # Утверждение: значение изменилось
-    assert dev.power is True
+    assert dev.power.get() is True
 
     # Утверждение: cind добавлен в кэш эха
     assert len(dev._echo_cache) == 1, (
         "cind должен быть в _echo_cache после присваивания с node"
     )
 
-    # Утверждение: publish был вызван (через create_task)
+    # Утверждение: publish был вызван
     # Даём задачам выполниться
     await asyncio.sleep(0.05)
     assert mock_node.publish.called, "publish должен быть вызван"
@@ -128,36 +126,20 @@ async def test_assignment_with_node():
 
 
 # =====================================================================
-# 3. Нет event loop → coro.close(), изменение локально, публикации нет
+# 3. Прямое присваивание запрещено
 # =====================================================================
 
-def test_no_event_loop():
-    """Без event loop корутина закрывается, изменение применяется локально."""
+def test_direct_assignment():
+    """Прямое присваивание не меняет состояние и не создаёт публикацию."""
     dev = EchoDevice()
-
-    # Создаём mock node
-    mock_node = MagicMock()
-    mock_node.device_id = "echo_dev_2"
-    mock_node.publish = AsyncMock()
-    dev.node = mock_node
-
-    # НЕПРАВИЛЬНО: менять state вне event loop и ожидать публикацию
-    # Это вызывается БЕЗ asyncio loop (в синхронном коде)
-    dev.power = True
-
-    # Утверждение: значение изменилось локально
-    assert dev.power is True, "Значение применяется локально даже без loop"
-
-    # Утверждение: cind добавлен в кэш (добавление происходит до проверки loop)
-    assert len(dev._echo_cache) == 1, "cind добавляется в кэш ДО проверки event loop"
-
-    # Утверждение: корутина публикации закрыта до вызова publish.
-    assert mock_node.publish.await_count == 0, (
-        "publish не должен быть awaited без event loop — coro.close() вместо этого"
-    )
-
-    # ПРАВИЛЬНО: для публикации вне loop использовать
-    # asyncio.run_coroutine_threadsafe или запустить loop
+    try:
+        dev.power = True
+    except AttributeError as exc:
+        assert "await self.power.set(value)" in str(exc)
+    else:
+        raise AssertionError("Прямое присваивание должно быть запрещено")
+    assert dev.power.get() is False
+    assert len(dev._echo_cache) == 0
 
 
 # =====================================================================
@@ -180,7 +162,7 @@ async def test_cache_overflow():
     # Начинаем с 1: brightness=0 совпал бы с default → no-op без cind.
     cinds_generated = []
     for i in range(1, 8):
-        dev.brightness = i
+        await dev.brightness.set(i)
         # Сохраняем последний добавленный cind (новейший в OrderedDict)
         cinds_generated.append(next(reversed(dev._echo_cache._cinds)))
 
@@ -226,10 +208,10 @@ async def test_cind_added_before_publish():
     mock_node.publish = AsyncMock()
     dev.node = mock_node
 
-    dev.power = True
+    await dev.power.set(True)
 
     # Утверждение: cind в кэше сразу после присваивания (до await publish)
-    # Это доказывает, что добавление происходит синхронно в __setattr__
+    # Это доказывает, что добавление происходит синхронно в StateHandle.set
     assert len(dev._echo_cache) == 1
 
     # Симулируем эхо: вызываем _handle_state с тем же cind
@@ -267,8 +249,8 @@ def test_echo_cache_is_lock_free():
 
     remember()/consume() состоят из O(1) словарных операций без await —
     для single-threaded event loop между ними нет точек переключения,
-    поэтому lock не нужен.  asyncio.Lock в __setattr__ и вовсе
-    невозможен: __setattr__ — синхронный метод.
+    поэтому lock не нужен.  asyncio.Lock в StateHandle.set и вовсе
+    невозможен: StateHandle.set — синхронный метод.
     """
     dev = EchoDevice()
 
@@ -291,10 +273,9 @@ def test_echo_cache_is_lock_free():
 # =====================================================================
 
 async def test_lock_not_held_during_publish():
-    """Публикация выполняется отдельной задачей — __setattr__ не ждёт её.
+    """Кэш заполняется до MQTT-публикации.
 
-    __setattr__ синхронно добавляет cind в кэш и создаёт задачу
-    публикации.  Это означает:
+    StateHandle.set добавляет cind в кэш перед ожиданием публикации.  Это означает:
     - _handle_state может concurrently удалить cind из кэша
     - Новые cinds могут быть добавлены параллельно
     """
@@ -306,13 +287,13 @@ async def test_lock_not_held_during_publish():
     dev.node = mock_node
 
     # Меняем два поля подряд
-    dev.power = True
-    dev.brightness = 50
+    await dev.power.set(True)
+    await dev.brightness.set(50)
 
     # Утверждение: оба cind в кэше
     assert len(dev._echo_cache) == 2, "Оба cind должны быть в кэше"
 
-    # Утверждение: publish вызван для обоих (через create_task)
+    # Утверждение: publish вызван для обоих
     await asyncio.sleep(0.05)
     assert mock_node.publish.call_count == 2, (
         f"publish должен быть вызван 2 раза, вызовов = {mock_node.publish.call_count}"
@@ -326,7 +307,7 @@ async def test_lock_not_held_during_publish():
 # =====================================================================
 
 async def test_set_state_bypasses_echo_suppression():
-    """_set_state использует object.__setattr__ — нет публикации, нет cind."""
+    """_set_state использует _field_values — нет публикации, нет cind."""
     dev = EchoDevice()
 
     mock_node = MagicMock()
@@ -338,8 +319,8 @@ async def test_set_state_bypasses_echo_suppression():
     dev._set_state(power=True, brightness=42)
 
     # Утверждение: значения изменились
-    assert dev.power is True
-    assert dev.brightness == 42
+    assert dev.power.get() is True
+    assert dev.brightness.get() == 42
 
     # Утверждение: cind НЕ добавлен в кэш
     assert len(dev._echo_cache) == 0, "_set_state не должен добавлять cind в кэш эха"
@@ -379,7 +360,7 @@ async def test_detect_echo_suppression_failure():
 
     # Меняем состояние 15 раз БЕЗ получения эхо
     for i in range(15):
-        dev.brightness = i
+        await dev.brightness.set(i)
 
     # Утверждение: кэш не превышает лимит
     assert len(dev._echo_cache) <= 10, "Кэш не должен превышать лимит даже без эхо-ответов"
@@ -418,7 +399,7 @@ async def test_full_echo_cycle():
     dev.node = mock_node
 
     # Шаг 1: меняем состояние
-    dev.power = True
+    await dev.power.set(True)
     cind = next(reversed(dev._echo_cache._cinds))
 
     # Утверждение: cind в кэше
@@ -440,7 +421,7 @@ async def test_full_echo_cycle():
     assert len(dev._echo_cache) == 0, "Кэш должен быть пуст после подавления"
 
     # Шаг 4: второе изменение — новый cind
-    dev.power = False
+    await dev.power.set(False)
     new_cind = next(reversed(dev._echo_cache._cinds))
 
     # Утверждение: новый cind отличается от старого
@@ -462,7 +443,7 @@ async def main():
     tests = [
         ("1. Присваивание БЕЗ node — нет публикации", test_assignment_without_node),
         ("2. Присваивание С node — cind в кэше, публикация идёт", test_assignment_with_node),
-        ("3. Нет event loop — coro.close(), локально только", test_no_event_loop),
+        ("3. Прямое присваивание запрещено", test_direct_assignment),
         ("4. Переполнение кэша (4096) — старые cinds вытесняются", test_cache_overflow),
         ("5. cind добавляется ДО публикации (race condition)", test_cind_added_before_publish),
         ("6. EchoCache lock-free (OrderedDict, атомарные операции)", test_echo_cache_is_lock_free),

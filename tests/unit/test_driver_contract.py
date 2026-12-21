@@ -105,7 +105,7 @@ async def test_fixed_command_drivers_reject_foreign_commands_before_io(drv):
     dev = _Dev(driver=drv)
     assert await dev.handle_command("reset", {}) == "device-reset"
     assert await dev.handle_state({"power": True}) == {"power": True}
-    assert dev.power is True
+    assert dev.power.get() is True
 
 
 def test_modbus_supports_command():
@@ -168,7 +168,7 @@ async def test_device_command_never_reaches_the_wire(drv):
     assert await dev.handle_command("reset", {}) == "device-reset"
     if not isinstance(drv, MockHardwareDriver):
         assert await dev.handle_state({"power": True}) == {"power": True}
-        assert dev.power is True
+        assert dev.power.get() is True
 
 
 class _TelnetDev(Device):
@@ -177,7 +177,7 @@ class _TelnetDev(Device):
     @command
     async def set_power(self, value):
         reply = await self.driver.execute("request", {"payload": f"PWR {'ON' if value else 'OFF'}"})
-        self.power = bool(value)
+        await self.power.set(bool(value))
         return reply["response"]
 
 
@@ -199,7 +199,7 @@ async def test_device_builds_payload_transport_frames_it():
     try:
         dev = _TelnetDev(driver=drv)
         assert await dev.handle_command("set_power", {"value": True}) == "OK"
-        assert dev.power is True
+        assert dev.power.get() is True
         assert lines == [b"PWR ON\n"]
     finally:
         await drv.disconnect()

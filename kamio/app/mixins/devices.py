@@ -4,7 +4,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Type
 
 from kamio.core.handlers import DeviceHandler
-from kamio.core.mqtt_nodes import DeviceNode
+from kamio.core.mqtt_nodes import DeviceNode, ServerNode
 from kamio.device import Device
 
 if TYPE_CHECKING:
@@ -15,6 +15,25 @@ logger = logging.getLogger("Kamio.app")
 
 class DeviceRegistryMixin:
     """Device class registration and instance lifecycle."""
+
+    def get_state(self: Any, device_id: str, field: Optional[str] = None) -> Any:
+        """Read another device's state from its local instance or MQTT mirror."""
+        device = self.registry.get_instance(device_id)
+        if device is None:
+            return self.state.get_state(device_id, field)
+        snapshot = device.get_state_snapshot()
+        return snapshot if field is None else snapshot.get(field)
+
+    async def set_state(self: Any, device_id: str, data: Optional[dict] = None, **fields) -> dict:
+        """Write another device's writable state through its inbound state API."""
+        values = {**(data or {}), **fields}
+        if not values:
+            return {}
+        device: Optional[Device] = self.registry.get_instance(device_id)
+        if device is not None:
+            return await device.handle_state(values)
+        server: ServerNode = self.server_node
+        return await server.set_state(device_id, values)
 
     @property
     def devices(self: Any) -> Dict[str, Device]:

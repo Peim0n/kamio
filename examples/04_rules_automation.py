@@ -10,14 +10,13 @@
 
 | Поле | Для чего | Публикация при изменении | Запускает @app.rule |
 | --- | --- | --- | --- |
-| state(writable=True) | Точки управления | Да | При присваивании и применённой внешней записи |
-| state(writable=False) | Статус, который меняет только устройство | Да | При присваивании; внешняя запись игнорируется |
-| telemetry(freq="5s") | Периодические показания датчика | Да, плюс по расписанию | При получении телеметрии |
-| telemetry(freq="0s") | Датчик, который отправляет только изменения | Да, без расписания | При получении телеметрии |
-| config | Настройки устройства | Нет | Нет |
+| state(writable=True) | Управляемое состояние | await self.field.set(value) | При изменении |
+| state(writable=False) | Состояние, которое меняет только владелец | await self.field.set(value) | При изменении |
+| telemetry() | Показания датчика | await self.field.publish(value) | При получении |
+| config() | Настройки устройства | Нет | Нет |
 
-Для датчика без периодических публикаций объявите поле с freq="0s"
-и присваивайте ему новое значение в работающем устройстве.
+Внутри устройства используйте методы поля; из правила используйте app.get_state()
+и await app.set_state(). Расписание опроса телеметрии задаёт само устройство.
 
 Запуск (требуется MQTT-брокер на localhost:1883)::
 
@@ -105,10 +104,10 @@ class SmartLight(Device):
 
             # Реагируем на режим "night" — приглушаем яркость
             if new_mode == "night":
-                self.brightness = 10
+                await self.brightness.set(10)
                 logger.info(
                     f"🌙 [правило устройства] Ночной режим: "
-                    f"яркость снижена до {self.brightness}"
+                    f"яркость снижена до {self.brightness.get()}"
                 )
 
 
@@ -117,21 +116,21 @@ class MotionSensor(Device):
 
     motion: bool = state(default=False, writable=False, description="Движение обнаружено")
     battery_level: float = telemetry(
-        default=100.0, unit="%", freq="30s", description="Заряд батареи"
+        default=100.0, unit="%", description="Заряд батареи"
     )
     last_motion_time: Optional[str] = state(default=None, writable=False)
 
     @command
     async def trigger_motion(self):
         """Имитировать обнаружение движения (для тестирования)."""
-        self.motion = True
-        self.last_motion_time = datetime.now().isoformat()
+        await self.motion.set(True)
+        await self.last_motion_time.set(datetime.now().isoformat())
         logger.info(f"🚶 Датчик '{self.node.device_id}' обнаружил движение")
 
         # Автоматический сброс через 3 секунды
         async def _reset():
             await asyncio.sleep(3)
-            self.motion = False
+            await self.motion.set(False)
             logger.info(f"🚶 Датчик '{self.node.device_id}' движение сброшено")
 
         self.create_task(_reset(), name=f"motion_reset_{self.node.device_id}")
@@ -141,10 +140,10 @@ class EnergyMeter(Device):
     """Счётчик энергии с телеметрией потребления."""
 
     power_consumption: float = telemetry(
-        default=0.0, unit="W", freq="5s", description="Текущее потребление"
+        default=0.0, unit="W", description="Текущее потребление"
     )
     total_energy: float = telemetry(
-        default=0.0, unit="Wh", freq="10s", description="Общее потребление"
+        default=0.0, unit="Wh", description="Общее потребление"
     )
 
 
@@ -180,8 +179,8 @@ def setup_app_rules(app: KamioApp):
         if motion_detected:
             # Ищем все лампы и включаем их
             for dev_id, device in app.devices.items():
-                if isinstance(device, SmartLight) and not device.power:
-                    await device.handle_state({"power": True})
+                if isinstance(device, SmartLight) and not app.get_state(dev_id, "power"):
+                    await app.set_state(dev_id, power=True)
                     logger.info(
                         f"💡 [правило приложения] " f"Лампа '{dev_id}' включена по движению"
                     )
@@ -198,7 +197,7 @@ def setup_app_rules(app: KamioApp):
         """
         for dev_id, device in app.devices.items():
             if isinstance(device, MotionSensor):
-                battery = device.battery_level
+                battery = device.get_telemetry_snapshot()["battery_level"]
                 if battery < 20.0:
                     logger.warning(
                         f"🔋 [периодическое правило] Низкий заряд батареи "
@@ -220,8 +219,8 @@ def setup_app_rules(app: KamioApp):
         """
         for dev_id, device in app.devices.items():
             if isinstance(device, EnergyMeter):
-                power = device.power_consumption
-                total = device.total_energy
+                power = device.get_telemetry_snapshot()["power_consumption"]
+                total = device.get_telemetry_snapshot()["total_energy"]
                 logger.info(
                     f"⚡ [отчёт энергии] '{dev_id}': "
                     f"потребление={power:.1f}W, всего={total:.1f}Wh"
@@ -309,9 +308,9 @@ async def main():
     meter = await app.add_device("main_meter", EnergyMeter)
 
     # Имитируем значения телеметрии для демонстрации
-    motion.battery_level = 85.0
-    meter.power_consumption = 42.5
-    meter.total_energy = 1500.0
+    await motion.battery_level.publish(85.0)
+    await meter.power_consumption.publish(42.5)
+    await meter.total_energy.publish(1500.0)
 
     # Запускаем приложение
     await app.start()
@@ -723,9 +722,9 @@ async def extended_main():
     meter = await app.add_device("main_meter", EnergyMeter)
 
     # Имитируем значения телеметрии
-    motion.battery_level = 85.0
-    meter.power_consumption = 42.5
-    meter.total_energy = 1500.0
+    await motion.battery_level.publish(85.0)
+    await meter.power_consumption.publish(42.5)
+    await meter.total_energy.publish(1500.0)
 
     # Запускаем приложение
     await app.start()

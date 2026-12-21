@@ -47,14 +47,14 @@ class SmartSocket(Device):
     @command
     async def toggle(self):
         """Переключить питание розетки."""
-        self.power = not self.power
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        return {"power": self.power.get()}
 
     @command
     async def reset_energy(self):
         """Сбросить счётчик энергии."""
-        self.energy_kwh = 0.0
-        return {"energy_kwh": self.energy_kwh}
+        await self.energy_kwh.set(0.0)
+        return {"energy_kwh": self.energy_kwh.get()}
 
 
 # =====================================================================

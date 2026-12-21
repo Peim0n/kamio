@@ -13,7 +13,6 @@ from kamio.data_fields import (
     Field,
     config,
     event,
-    parse_freq,
     state,
     telemetry,
 )
@@ -368,14 +367,6 @@ def test_config_factory():
     assert f.kind == "config"
     assert f.default == "mqtt://localhost"
     assert f.writable is True
-
-
-def test_parse_freq_float():
-    assert parse_freq(3.14) == 3.14
-
-
-def test_parse_freq_int():
-    assert parse_freq(42) == 42.0
 
 
 def test_tls_conflicting_config_raises_clear_error():

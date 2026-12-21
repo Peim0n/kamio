@@ -23,7 +23,7 @@ class Switch(Device):
     @command
     async def turn_on(self):
         await self.handle_state({"power": True})
-        return {"power": self.power}
+        return {"power": self.power.get()}
 
 
 class MotionSensor(Device):

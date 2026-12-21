@@ -12,25 +12,29 @@ class Switch(Device):
 
     @command
     async def toggle(self):
-        self.power = not self.power
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        return {"power": self.power.get()}
 
     @command
-    def reset(self):
-        self.power = False
+    async def reset(self):
+        await self.power.set(False)
+        return self.count_reset()
+
+    @command
+    def count_reset(self):
         self.reset_count += 1
-        return {"power": self.power, "reset_count": self.reset_count}
+        return {"power": self.power.get(), "reset_count": self.reset_count}
 
     @command
     async def set_power(self, value: bool):
-        self.power = value
-        return {"power": self.power}
+        await self.power.set(value)
+        return {"power": self.power.get()}
 
     @command
     async def turn_on(self):
         # Commands may apply state changes through the public handle_state path.
         await self.handle_state({"power": True})
-        return {"power": self.power}
+        return {"power": self.power.get()}
 
 
 class DriverRelay(BaseDriver):
@@ -59,17 +63,26 @@ async def test_async_command_runs_and_changes_state():
     app = KamioApp()
     device = await app.add_device("switch", Switch)
     result = await device.handle_command("toggle", {})
-    assert device.power is True
+    assert device.power.get() is True
     assert result == {"power": True}
+
+
+@pytest.mark.asyncio
+async def test_reset_command_runs_in_async_context():
+    app = KamioApp()
+    device = await app.add_device("switch", Switch)
+    await device.power.set(True)
+    result = await device.handle_command("reset", {})
+    assert device.power.get() is False
+    assert device.reset_count == 1
+    assert result == {"power": False, "reset_count": 1}
 
 
 @pytest.mark.asyncio
 async def test_sync_command_runs_in_async_context():
     app = KamioApp()
     device = await app.add_device("switch", Switch)
-    device.power = True
-    result = await device.handle_command("reset", {})
-    assert device.power is False
+    result = await device.handle_command("count_reset", {})
     assert device.reset_count == 1
     assert result == {"power": False, "reset_count": 1}
 
@@ -79,7 +92,7 @@ async def test_command_with_parameters():
     app = KamioApp()
     device = await app.add_device("switch", Switch)
     result = await device.handle_command("set_power", {"value": True})
-    assert device.power is True
+    assert device.power.get() is True
     assert result == {"power": True}
 
 
@@ -98,7 +111,7 @@ async def test_not_implemented_error_in_driver_falls_back_to_device():
     driver = DriverRelay()
     device = await app.add_device("switch", Switch, driver=driver)
     result = await device.handle_command("toggle", {})
-    assert device.power is True
+    assert device.power.get() is True
     assert result == {"power": True}
 
 
@@ -113,7 +126,7 @@ async def test_command_triggers_state_change_and_rule():
 
     device = await app.add_device("switch", Switch)
     await device.handle_command("turn_on", {})
-    assert device.power is True
+    assert device.power.get() is True
     # Rule should be triggered by state change published by handle_state.
     assert any(e.get("power") is True for e in events)
 
@@ -130,7 +143,7 @@ async def test_send_command_between_devices(mock_mqtt):
         ack = await app.devices["a"].send_command("b", "set_power", {"value": True}, timeout=5.0)
         assert ack.data["status"] == "ok"
         assert ack.data["result"] == {"power": True}
-        assert app.devices["b"].power is True
+        assert app.get_state("b", "power") is True
     finally:
         await app.stop()
 
@@ -175,6 +188,6 @@ async def test_auto_routed_set_field_publishes_executed_event():
 
     result = await device.handle_command("set_level", {"value": 5})
     assert result == {"level": 5}
-    assert device.level == 5
+    assert device.level.get() == 5
     assert len(events) == 1
     assert events[0]["command"] == "set_level"

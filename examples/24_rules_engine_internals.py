@@ -607,7 +607,7 @@ async def demo_base_class_matching():
     #     if base_type:
     #         candidates.extend(self._event_rules_by_type.get(base_type, []))
     #
-    # SmartLight.__mro__ = [SmartLight, Device, TelemetryMixin, TaskManagerMixin, object]
+    # SmartLight.__mro__ = [SmartLight, Device, TaskManagerMixin, object]
     # Device.device_type() = "device" -> base_type = "device"
     # TaskManagerMixin.device_type -> нет -> lambda: None -> base_type = None -> skip
     # object.device_type -> нет -> lambda: None -> base_type = None -> skip

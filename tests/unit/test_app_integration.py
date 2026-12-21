@@ -15,7 +15,7 @@ class Light(Device):
     @command
     async def turn_on(self):
         await self.handle_state({"power": True})
-        return {"power": self.power}
+        return {"power": self.power.get()}
 
 
 class MotionSensor(Device):
@@ -75,7 +75,7 @@ async def test_app_rule_cross_device():
     sensor = app.devices["hall"]
     await sensor.handle_state({"motion": True})
     assert await wait_until(lambda: any(d.get("motion") is True for d in triggered), timeout=2.0)
-    assert app.devices["living_room"].power is True
+    assert app.get_state("living_room", "power") is True
 
 
 @pytest.mark.asyncio

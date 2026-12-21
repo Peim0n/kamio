@@ -41,7 +41,7 @@ logging.basicConfig(level=logging.CRITICAL)
 
 class LifecycleTracker(Device):
     """Устройство, отслеживающее порядок вызовов lifecycle hooks."""
-    temperature: float = telemetry(default=0.0, unit="°C", freq="1s")
+    temperature: float = telemetry(default=0.0, unit="°C")
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -143,7 +143,7 @@ def test_slow_driver_blocks_telemetry():
 
 class ReinitDevice(Device):
     """Устройство для тестирования reinitialize."""
-    temperature: float = telemetry(default=0.0, unit="°C", freq="1s")
+    temperature: float = telemetry(default=0.0, unit="°C")
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -225,7 +225,7 @@ def test_reinitialize_driver_failure_skips_on_start():
 
 class ShutdownOrderDevice(Device):
     """Устройство для тестирования порядка shutdown."""
-    temperature: float = telemetry(default=0.0, unit="°C", freq="1s")
+    temperature: float = telemetry(default=0.0, unit="°C")
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -369,59 +369,16 @@ class FieldValueInconsistency(Device):
     """Демонстрация несоответствия _get_field_value для разных kinds."""
     state_field: int = state(default=42)
     config_field: str = config(default="default_cfg")
-    telemetry_field: float = telemetry(default=25.0, unit="°C", freq="5s")
+    telemetry_field: float = telemetry(default=25.0, unit="°C")
 
 
-def test_get_field_value_inconsistency():
-    """_get_field_value возвращает default для state/config, None для telemetry/event.
-
-    Если поле не было установлено (нет в __dict__):
-        - state/config → возвращает field.default
-        - telemetry/event → возвращает None
-
-    Это несоответствие может привести к неожиданному None для telemetry.
-
-    НЕПРАВИЛЬНО (если ожидается, что telemetry возвращает default):
-        val = dev._get_field_value("telemetry_field")
-        # Ожидаем 25.0 (default) — но получаем None!
-
-    ПРАВИЛЬНО:
-        Понимать, что _get_field_value возвращает None для telemetry/event,
-        даже если у поля есть default. Используйте getattr напрямую для default.
-    """
+def test_field_defaults():
+    """State и telemetry handle возвращают default до первой записи."""
     dev = FieldValueInconsistency()
-
-    # state_field: _get_field_value возвращает default (42)
-    # После _apply_defaults, state_field уже в __dict__ со значением 42
-    val = dev._get_field_value("state_field")
-    assert val == 42, f"state_field через _get_field_value: {val} (ожидаем 42)"
-
-    # config_field: тоже в __dict__ после _apply_defaults
-    val = dev._get_field_value("config_field")
-    assert val == "default_cfg", f"config_field: {val}"
-
-    # telemetry_field: _apply_defaults устанавливает в __dict__, НО
-    # _get_field_value проверяет kind: для telemetry возвращает None если
-    # значения нет в __dict__. Проверим логику:
-    field = FieldValueInconsistency.Kamio_FIELDS["telemetry_field"]
-    # Если значение есть в __dict__, getattr вернёт его
-    # Если НЕТ в __dict__, _get_field_value вернёт None для telemetry
-    # Удалим из __dict__, чтобы проверить fallback
-    del dev.__dict__["telemetry_field"]
-    val = dev._get_field_value("telemetry_field")
-    assert val is None, (
-        f"telemetry_field без __dict__: {val} (ожидаем None, не default={field.default})"
-    )
-
-    # Для сравнения: state без __dict__ возвращает default
-    del dev.__dict__["state_field"]
-    val = dev._get_field_value("state_field")
-    assert val == 42, (
-        f"state_field без __dict__: {val} (ожидаем default=42, не None)"
-    )
-
-    print("[OK] 8. _get_field_value: state/config → default; telemetry/event → None (несоответствие)")
-
+    assert dev.state_field.get() == 42
+    assert dev.config_field == "default_cfg"
+    assert dev.telemetry_field.get() == 25.0
+    print("[OK] 8. State и telemetry handle возвращают default")
 
 # =====================================================================
 # 9. DeviceMeta: поля из баз в порядке MRO, дочерний переопределяет родительский
@@ -572,7 +529,7 @@ def main():
     test_shutdown_normal_order()
     test_app_setter_warns_on_reattach()
     test_app_property_raises_before_attach()
-    test_get_field_value_inconsistency()
+    test_field_defaults()
     test_metaclass_inheritance_and_override()
     test_field_override_different_type_warns()
     test_unresolvable_field_annotation_fails()

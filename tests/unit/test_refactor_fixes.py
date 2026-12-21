@@ -1,8 +1,7 @@
 """Unit tests for the critical fixes added in this refactor pass.
 
 Covers:
-- ``parse_freq`` raising on bad input instead of silently returning 0.0
-- ``Device.__setattr__`` validating state values via min/max/choices
+- ``StateHandle.set`` validating state values via min/max/choices
 - bounded ``_own_state_cinds`` echo-suppression cache
 - ``DeviceRegistry`` thread-safety and ``unregister_instance``
 - ``StateManager`` thread-safety
@@ -23,68 +22,33 @@ from kamio.core.envelope import Envelope, EnvelopeType
 from kamio.core.registry import DeviceRegistry
 from kamio.core.state import StateManager
 from kamio.core.subscription import PriorityRegistry
-from kamio.data_fields import parse_freq
 from kamio.discovery import HADiscovery
 
 
 # ---------------------------------------------------------------------------
-# parse_freq
-# ---------------------------------------------------------------------------
-def test_parse_freq_valid_units():
-    assert parse_freq("500ms") == 0.5
-    assert parse_freq("5s") == 5.0
-    assert parse_freq("2m") == 120.0
-    assert parse_freq("1h") == 3600.0
-    assert parse_freq(10) == 10.0
-    assert parse_freq(None) == 0.0
-    assert parse_freq("") == 0.0
-
-
-def test_parse_freq_raises_on_garbage():
-    with pytest.raises(ValueError):
-        parse_freq("abc")
-    with pytest.raises(ValueError):
-        parse_freq("5kg")
-    with pytest.raises(ValueError):
-        parse_freq("not-a-number")
-
-
-def test_parse_freq_raises_on_negative():
-    with pytest.raises(ValueError):
-        parse_freq(-1)
-    with pytest.raises(ValueError):
-        parse_freq("-5s")
-
-
-def test_parse_freq_raises_on_unsupported_type():
-    with pytest.raises(ValueError):
-        parse_freq(["5s"])
-
-
-# ---------------------------------------------------------------------------
-# Device.__setattr__ validation
+# StateHandle.set validation
 # ---------------------------------------------------------------------------
 class BoundedDevice(Device):
     level: int = state(default=0, min=0, max=100)
     color: str = state(default="red", choices=["red", "green", "blue"])
 
 
-def test_device_setattr_validates_min_max():
+async def test_state_handle_validates_min_max():
     d = BoundedDevice()
-    d.level = 50
-    assert d.level == 50
+    await d.level.set(50)
+    assert d.level.get() == 50
     with pytest.raises(ValueError):
-        d.level = -1
+        await d.level.set(-1)
     with pytest.raises(ValueError):
-        d.level = 101
+        await d.level.set(101)
 
 
-def test_device_setattr_validates_choices():
+async def test_state_handle_validates_choices():
     d = BoundedDevice()
-    d.color = "green"
-    assert d.color == "green"
+    await d.color.set("green")
+    assert d.color.get() == "green"
     with pytest.raises(ValueError):
-        d.color = "purple"
+        await d.color.set("purple")
 
 
 # ---------------------------------------------------------------------------
@@ -106,10 +70,10 @@ async def test_own_state_cinds_is_bounded():
     d.node.device_id = "dev1"
     d._echo_cache = EchoCache(limit=limit)
 
-    # Drive limit+N real state changes through __setattr__.
+    # Drive limit+N real state changes through StateHandle.set.
     extra = 3
     for i in range(limit + extra):
-        d.level = i + 1  # distinct values -> a publish each time
+        await d.level.set(i + 1)  # distinct values -> a publish each time
         for _ in range(10):
             await asyncio.sleep(0)
 

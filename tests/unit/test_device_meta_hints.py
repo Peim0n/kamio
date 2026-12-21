@@ -19,7 +19,7 @@ class FutureAnnotationsDevice(Device):
     power: bool = state(default=False)
     alarm: bool = state(default=False, writable=False)
     brightness: int = state(default=100, min=0, max=255)
-    temp: float = telemetry(default=0.0, freq="5s")
+    temp: float = telemetry(default=0.0)
     setpoint: float = config(default=22.0)
 
 
@@ -37,7 +37,7 @@ def test_no_fallback_warning_for_future_annotations(caplog):
     with caplog.at_level(logging.DEBUG, logger="Kamio.device_meta"):
 
         class AnotherDevice(Device):
-            speed: float = telemetry(freq="10s")
+            speed: float = telemetry()
 
         assert AnotherDevice.Kamio_FIELDS["speed"].python_type is float
     assert "Could not resolve" not in caplog.text

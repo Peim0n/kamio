@@ -27,7 +27,7 @@ class SmartLight(Device):
     @rule(fields=["power"])
     async def on_power_change(self, event: RuleEvent, app: KamioApp):
         """Device-level rule that reacts to power changes."""
-        self.brightness = 200 if event.data.get("power") else 100
+        await self.brightness.set(200 if event.data.get("power") else 100)
 
 
 class CounterDevice(Device):
@@ -59,7 +59,7 @@ async def test_app_rule_triggered_by_state_change():
 
 
 @pytest.mark.asyncio
-async def test_example_04_read_only_motion_assignment_turns_on_light(mock_mqtt, monkeypatch):
+async def test_example_04_read_only_motion_update_turns_on_light(mock_mqtt, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples"))
     example = import_module("04_rules_automation")
     mock_mqtt.simulate_connect()
@@ -76,12 +76,12 @@ async def test_example_04_read_only_motion_assignment_turns_on_light(mock_mqtt, 
     await app.start()
     try:
         assert await motion.handle_state({"motion": True}) == {}
-        assert not light.power
+        assert not light.power.get()
 
         await motion.handle_command("trigger_motion", {})
-        assert await wait_until(lambda: light.power and calls)
+        assert await wait_until(lambda: light.power.get() and calls)
         assert await wait_until(lambda: not motion._echo_cache)
-        motion.motion = True
+        await motion.motion.set(True)
         await asyncio.sleep(0)
         assert calls == [{"motion": True}]
     finally:
@@ -256,18 +256,18 @@ async def test_device_level_rule_executes_on_state_change():
     app = KamioApp()
 
     device = await app.add_device("light1", SmartLight)
-    assert device.brightness == 100
-    assert device.power is False
+    assert device.brightness.get() == 100
+    assert device.power.get() is False
 
     # Change power - should trigger device-level rule
     await device.handle_state({"power": True})
 
     # Rule should have changed brightness
-    assert device.brightness == 200
+    assert device.brightness.get() == 200
 
     # Change power back
     await device.handle_state({"power": False})
-    assert device.brightness == 100
+    assert device.brightness.get() == 100
 
 
 @pytest.mark.asyncio
@@ -293,13 +293,13 @@ async def test_device_level_rule_ignores_other_fields():
     app = KamioApp()
 
     device = await app.add_device("light1", SmartLight)
-    assert device.brightness == 100
+    assert device.brightness.get() == 100
 
     # Change brightness (not monitored by the rule)
     await device.handle_state({"brightness": 150})
 
     # Rule should NOT have changed brightness back to 100
-    assert device.brightness == 150
+    assert device.brightness.get() == 150
 
 
 @pytest.mark.asyncio
@@ -318,7 +318,7 @@ async def test_device_level_rule_with_app_level_rule_coexist():
     await device.handle_state({"power": True})
 
     # Device-level rule changed brightness
-    assert device.brightness == 200
+    assert device.brightness.get() == 200
     # App-level rule was called
     assert len(app_level_calls) == 1
     assert app_level_calls[0]["power"] is True
@@ -374,7 +374,7 @@ async def test_device_level_rule_accesses_self_correctly():
             if event.data.get("value", 0) % 2 == 0:
                 return
             # Verify we can access other device state
-            self.value = event.data.get("value", 0) * 2
+            await self.value.set(event.data.get("value", 0) * 2)
 
     app = KamioApp()
     device = await app.add_device("self1", SelfAccessDevice)
@@ -382,7 +382,7 @@ async def test_device_level_rule_accesses_self_correctly():
     await device.handle_state({"value": 5})
 
     # Rule should have doubled the value
-    assert device.value == 10
+    assert device.value.get() == 10
     # self should be the device instance
     assert device.last_self is device
 

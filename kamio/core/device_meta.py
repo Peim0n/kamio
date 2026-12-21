@@ -5,7 +5,7 @@ import logging
 import sys
 from typing import Any, Dict, Optional, get_type_hints
 
-from kamio.data_fields import Field
+from kamio.data_fields import Field, State, Telemetry
 
 logger = logging.getLogger("Kamio.device_meta")
 
@@ -227,6 +227,8 @@ class DeviceMeta(type):
                 name=field_name,
                 python_type=field_type or raw.python_type,
             )
+            if isinstance(fields[field_name], (State, Telemetry)):
+                setattr(cls, field_name, fields[field_name])
 
         cls.Kamio_FIELDS = _merge_from_bases(bases, "Kamio_FIELDS", fields)
         cls.Kamio_COMMANDS = _merge_from_bases(bases, "Kamio_COMMANDS", raw_commands)

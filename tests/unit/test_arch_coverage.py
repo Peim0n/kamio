@@ -37,7 +37,7 @@ from kamio.core.hot_reload import HotReloadManager
 
 class SimpleDevice(Device):
     power: bool = state(default=False, writable=True)
-    temperature: float = telemetry(default=20.0, unit="C", freq="5s")
+    temperature: float = telemetry(default=20.0, unit="C")
     host: str = config(default="localhost")
     button: str = event(description="Button")
 
@@ -427,7 +427,7 @@ async def test_remove_device_keeps_broadcast_for_others(mock_mqtt):
     # The remaining device still receives broadcast state updates.
     env = Envelope.state(source="ha", data={"power": True})
     mock_mqtt.publish(f"Kamio/v1/{BROADCAST_ID}/ds", env.to_json().encode(), qos=1)
-    assert await wait_until(lambda: dev2.power is True, timeout=2.0)
+    assert await wait_until(lambda: dev2.power.get() is True, timeout=2.0)
     await app.stop()
 
 
@@ -541,7 +541,7 @@ async def test_on_mqtt_message_routes_to_device(mock_mqtt):
     app._on_mqtt_message(mock_mqtt, topic, env.to_json().encode(), qos=1)
     # The routed set_power command must actually apply the state change and
     # publish a COMMAND_ACK back to the sender.
-    assert await wait_until(lambda: dev.power is True, timeout=2.0)
+    assert await wait_until(lambda: dev.power.get() is True, timeout=2.0)
     assert await wait_until(
         lambda: any(t == "Kamio/v1/sender/ca" for t, *_ in mock_mqtt.published),
         timeout=2.0,
@@ -868,7 +868,7 @@ def test_device_meta_collects_commands():
 
         @command
         async def toggle(self):
-            self.power = not self.power
+            await self.power.set(not self.power.get())
 
     assert "toggle" in CmdDevice.Kamio_COMMANDS
 

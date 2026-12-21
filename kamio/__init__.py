@@ -7,7 +7,7 @@ from .core.event_bus import EventBus
 from .core.hooks import HooksManager
 from .core.hot_reload import HotReloadManager
 from .core.rules import RuleEvent
-from .data_fields import config, event, state, telemetry
+from .data_fields import State, Telemetry, config, event, state, telemetry
 from .device import Device, command, rule
 from .dsl import make_device_class, when
 from .errors import (
@@ -30,6 +30,8 @@ __all__ = [
     "rule",
     "state",
     "telemetry",
+    "State",
+    "Telemetry",
     "config",
     "event",
     "Config",

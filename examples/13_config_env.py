@@ -87,7 +87,7 @@ def create_demo_config() -> str:
             "keepalive": 60,
         },
         "telemetry": {
-            "min_freq": 0.5,
+            "poll_interval": 0.5,
         },
         "thresholds": {
             "temperature": {
@@ -151,8 +151,8 @@ def demonstrate_config_standalone(config_path: str):
     keepalive = config.get("mqtt.keepalive", default=60, cast=int)
     logger.info(f"mqtt.keepalive = {keepalive}")
 
-    min_freq = config.get("telemetry.min_freq", default=0.1, cast=float)
-    logger.info(f"telemetry.min_freq = {min_freq}")
+    poll_interval = config.get("telemetry.poll_interval", default=0.1, cast=float)
+    logger.info(f"telemetry.poll_interval = {poll_interval}")
 
     # Глубоко вложенные ключи
     temp_min = config.get("thresholds.temperature.min", default=-999.0, cast=float)
@@ -268,8 +268,8 @@ async def demonstrate_app_with_config(config_path: str):
     logger.info(f"app.config.get('app_name') = {app_name!r}")
 
     # Вложенные ключи
-    min_freq = app.config.get("telemetry.min_freq", default=0.1, cast=float)
-    logger.info(f"app.config.get('telemetry.min_freq') = {min_freq}")
+    poll_interval = app.config.get("telemetry.poll_interval", default=0.1, cast=float)
+    logger.info(f"app.config.get('telemetry.poll_interval') = {poll_interval}")
 
     # --- Запуск приложения ---
     app.register(SimpleSensor)
@@ -280,8 +280,8 @@ async def demonstrate_app_with_config(config_path: str):
 
     # Используем конфигурацию для установки значения
     threshold = app.config.get("thresholds.temperature.max", default=50.0, cast=float)
-    sensor.value = threshold * 0.5
-    logger.info(f"sensor.value = {sensor.value} (половина от порога {threshold})")
+    await sensor.value.set(threshold * 0.5)
+    logger.info(f"sensor.value = {sensor.value.get()} (половина от порога {threshold})")
 
     await asyncio.sleep(1)
 
@@ -353,8 +353,8 @@ def demo_config_get_with_cast(config_path: str):
     logger.info(f"mqtt.keepalive (cast=int): {keepalive} (тип: {type(keepalive).__name__})")
 
     # cast=float — преобразование в float
-    min_freq = config.get("telemetry.min_freq", default=0.1, cast=float)
-    logger.info(f"telemetry.min_freq (cast=float): {min_freq} (тип: {type(min_freq).__name__})")
+    poll_interval = config.get("telemetry.poll_interval", default=0.1, cast=float)
+    logger.info(f"telemetry.poll_interval (cast=float): {poll_interval} (тип: {type(poll_interval).__name__})")
 
     # cast=bool — особая логика для строк
     # "true", "1", "yes", "on" → True; всё остальное → False
