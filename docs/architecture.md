@@ -138,7 +138,7 @@ Incoming MQTT message (_on_mqtt_message — called from MQTT thread)
 
 DeviceNode.dispatch → Envelope.parse → DeviceHandler(envelope)
   ├── DEVICE_STATE   → Device.handle_state()
-  │     └── validate → driver.execute (if present) → setattr
+  │     └── validate → driver.execute (if present) → _apply_state_changes (stored + retained publish)
   │         └── _on_state_changed(id, field, old, new)  [callback from DeviceHandler]
   │         └── _on_rules_trigger(id, changes)          [callback from DeviceHandler]
   ├── SERVER_COMMAND → Device.handle_command() → COMMAND_ACK

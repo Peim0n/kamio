@@ -98,12 +98,13 @@ def command(
 
             @command
             async def toggle(self):
-                self.power = not self.power
-                return {"power": self.power}
+                power = not self.power.get()
+                await self.power.set(power)
+                return {"power": power}
 
             @command(name="switch_on")
             async def turn_on(self):
-                self.power = True
+                await self.power.set(True)
     """
 
     def wrapper(f: Callable[P, R]) -> Callable[P, R]:
@@ -176,7 +177,7 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
 
     1. ``__init__`` — field defaults applied.
     2. ``on_init``  — async hook; driver ``connect()`` called if present.
-    3. ``on_start`` — telemetry loop started; ``on_device_started`` hook fired.
+    3. ``on_start`` — keepalive started; ``on_device_started`` hook fired.
     4. … normal operation …
     5. ``on_stop``  — driver disconnected; tasks cancelled.
 

@@ -4,7 +4,7 @@ Comprehensive coverage tests for kamio/device.py.
 Targets every uncovered branch identified by the coverage report:
   - decorators (command/rule with and without args)
   - Device.app property (no app / re-attach warning)
-  - __setattr__ (publish path + coro.close on RuntimeError)
+  - State/Telemetry handles (set/publish paths, direct-assignment guard, echo cache)
   - on_init (driver connect failure)
   - on_start (node not running)
   - _start_keepalive (loop body, cancel, error, node-stopped break)

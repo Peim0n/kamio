@@ -195,6 +195,34 @@ async def add_device(self, device_id: str, device_class: Type[Device], **kwargs)
         device = await app.add_device("my_sensor", Thermostat, driver=my_driver)
     """
 
+def get_state(self, device_id: str, field: Optional[str] = None) -> Any:
+    """
+    Reads another device's state — from the local instance when present,
+    otherwise from the mirrored StateManager values.
+
+    Parameters:
+        device_id: Device identifier
+        field:     Single field name, or None for the whole snapshot
+    """
+
+async def set_state(self, device_id: str, data: Optional[dict] = None, **fields) -> dict:
+    """
+    Writes another device's writable state through its inbound state API.
+
+    For a local device this calls handle_state() (validation + driver).
+    For a remote device it sends a state request via ServerNode.
+    In dry_run mode a remote write returns {"dry_run": True, "would_apply": ...}
+    without sending MQTT.
+
+    Parameters:
+        device_id: Device identifier
+        data:      Mapping of field name → new value
+        **fields:  Alternative keyword form
+
+    Returns:
+        Dict of actually applied changes
+    """
+
 def run(self):
     """
     Blocking method to start the application.
@@ -963,13 +991,17 @@ async def handle_command(self, method_name: str, params: dict) -> Any:
 ### Task Management Methods (from TaskManagerMixin)
 
 ```python
-def create_task(self, coro, name: str = None):
+def create_task(self, coro, name: str = None, *, restart: bool = False, restart_delay: float = 5.0):
     """
     Creates a background task that will be automatically cancelled on shutdown.
     
     Parameters:
-        coro: Coroutine to execute
+        coro: Coroutine to execute — or a coroutine factory when restart=True
         name: Task name for logging
+        restart: Restart on failure (requires a coroutine factory; never restarts on CancelledError)
+        restart_delay: Seconds to wait before restarting (default 5.0)
+    
+    Unhandled task exceptions are logged via the done-callback.
     """
 
 async def cancel_all_tasks(self):
@@ -1037,6 +1069,10 @@ def telemetry(
 ### `state`
 
 Defines a state field — data that can be read and modified externally.
+Inside the owning device use `self.field.get()` to read and `await self.field.set(value)` to write
+(validates, stores, publishes retained state, triggers matching rules). From another device or rule use
+`ctx.get_state(device_id, field)` / `await ctx.set_state(device_id, field=value)`, where `ctx` is the
+`KamioApp`. Direct assignment (`dev.field = value`) raises `AttributeError`.
 
 ```python
 def state(
@@ -1124,9 +1160,8 @@ def command(func: Any) -> Any:
     Example:
         @command
         async def set_brightness(self, value: int):
-            self.brightness = value
-            await self.request_state_sync()
-            return {"brightness": self.brightness}
+            await self.brightness.set(value)
+            return {"brightness": self.brightness.get()}
     
     Commands can be sync or async.
     """

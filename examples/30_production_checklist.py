@@ -664,8 +664,8 @@ async def check_resource_cleanup() -> None:
     check("t1 cancelled", t1.cancelled())
     check("t2 cancelled", t2.cancelled())
 
-    # Coroutine leak prevention
-    warn("coro.close() когда нет event loop", "change applied locally, NOT published")
+    # Un-awaited coroutine
+    warn("set()/publish() без await ничего не делают", "это корутины — всегда await-ите")
 
     # Driver disconnect
     driver = MockHardwareDriver()

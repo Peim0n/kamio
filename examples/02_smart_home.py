@@ -308,7 +308,6 @@ async def main():
         thermostat = app.devices.get("living_thermostat")
         if thermostat:
             await thermostat.publish_telemetry(current_temp=18.0)  # искусственно понижаем температуру
-            await thermostat.publish_telemetry({"current_temp": 18.0})
 
         await asyncio.sleep(3)
 
@@ -570,10 +569,11 @@ async def demo_disable_telemetry(app: KamioApp):
     }
     logger.info(f"Поля телеметрии в схеме: {list(telemetry_fields.keys())}")
 
-    # Можно публиковать телеметрию вручную через publish_telemetry()
-    await silent.current_temp.publish(19.5)
+    # Ручной вызов publish()/publish_telemetry() не падает при
+    # enable_telemetry=False: показание сохраняется локально,
+    # но в MQTT не отправляется.
     await silent.publish_telemetry({"current_temp": 19.5})
-    logger.info("Ручная публикация через publish_telemetry() — работает даже с enable_telemetry=False")
+    logger.info("publish_telemetry() при enable_telemetry=False — значение сохранено, не отправлено")
 
     # Снимок телеметрии доступен независимо от enable_telemetry
     snap = silent.get_telemetry_snapshot()

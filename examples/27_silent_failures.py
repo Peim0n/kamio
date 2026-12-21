@@ -8,7 +8,7 @@
 
 Список тихих отказов:
 
-1.  Изменение state вне event loop: применяется локально, НЕ публикуется
+1.  Прямое присваивание state-полю: AttributeError (запрещено, нужен set())
 2.  Ошибка driver.execute в handle_state: in-memory update пропускается,
     логируется, НЕ пробрасывается
 3.  Неизвестные/незаписываемые поля в handle_state: DEBUG, тихо игнорируются
@@ -17,7 +17,7 @@
 6.  Невалидный envelope from_json: возвращает None
 7.  Envelope data/meta не dict: тихо становится пустым dict
 8.  EventBus filter exception: подписчик пропускается
-9.  Telemetry driver read exception: DEBUG, поле пропускается
+9.  Ошибка driver.read при публикации telemetry: пробрасывается, кэш не публикуется
 10. NaN/None telemetry: тихо фильтруется
 11. Hot reload handler error: логируется, но считается «обработанным»
 12. Plugin rule removal failure: warning, правило остаётся «осиротевшим»
@@ -142,7 +142,7 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
     """Все тихие отказы фреймворка."""
 
     # ======================================================================
-    # 1. State change вне event loop: применяется локально, НЕ публикуется
+    # 1. Прямое присваивание state-полю: AttributeError
     # ======================================================================
     async def test_01_state_assignment_rejected(self):
         """Прямое присваивание не меняет состояние и не публикуется."""
@@ -436,7 +436,7 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(received[0], {"b": 42})
 
     # ======================================================================
-    # 9. Telemetry driver read exception: DEBUG, field skipped
+    # 9. Driver read exception propagates; cached sample not published
     # ======================================================================
     async def test_09_driver_error_does_not_publish_cached_sample(self):
         """Явное чтение не подменяет ошибку значением из кэша."""

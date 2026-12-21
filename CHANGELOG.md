@@ -2,6 +2,19 @@
 
 All notable changes to Kamio will be documented in this file.
 
+## [Unreleased]
+
+### Changed — explicit State/Telemetry field API
+- **`State`/`Telemetry` handle access replaces `__setattr__` magic** — inside a device, read with `self.<field>.get()` and write with `await self.<field>.set(value)` (validates, stores, publishes retained MQTT state, triggers matching rules) or `await self.<field>.publish(value)` for telemetry (validates, stores, skips `None`/`NaN`, honours `enable_telemetry`). Batch variants: `await self.set_state(...)` / `await self.publish_telemetry(...)`. **Breaking:**
+  - Direct assignment (`dev.<field> = value`) now raises `AttributeError` with a hint to use `.set()`/`.publish()` locally or `ctx.set_state(device_id, field=value)` / `ctx.get_state(device_id, field)` from other devices and rules.
+- **`app.get_state(device_id, field=None)` / `app.set_state(device_id, data=None, **fields)`** — cross-device state reads/writes through the device's inbound API (local `handle_state` or remote via `ServerNode`). Remote writes in `dry_run` mode return `{"dry_run": True, "would_apply": ...}` without sending MQTT.
+- **`TaskManagerMixin.create_task`** — unhandled task exceptions are now logged via a done-callback; new `restart=` / `restart_delay=` policy restarts a coroutine *factory* on failure (never on `CancelledError`).
+- **`EchoCache.remember`** — logs WARNING when pending echo entries are evicted past the `limit`.
+- Publishing state/telemetry without an attached `node` logs WARNING and applies locally only.
+
+### Removed
+- **`freq=` telemetry scheduler** — `telemetry()` no longer accepts `freq` (raises `TypeError`); `start_telemetry`, `_telemetry_scheduler`, `handle_telemetry_update`, and `read_telemetry_value` are gone. Devices that need periodic polling start their own loop with `self.create_task(..., restart=True)` in `on_start`.
+
 ## [1.0.1b2] - 2026-11-02
 
 ### Changed

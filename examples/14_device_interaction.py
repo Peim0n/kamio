@@ -313,7 +313,7 @@ class CustomTopicListener(Device):
             text = repr(payload)
 
         await self.last_payload.set(text[:200])  # Ограничиваем длину
-        await self.message_count.set(self.message_count.get() + (1))
+        await self.message_count.set(self.message_count.get() + 1)
         logger.info(f"  [CustomListener] {topic}: {text[:100]} (всего: {self.message_count.get()})")
 
     async def on_stop(self, node):

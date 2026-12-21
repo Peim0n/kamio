@@ -21,9 +21,9 @@ class _QueueHandler(logging.handlers.QueueHandler):
     """
 
     def prepare(self, record: logging.LogRecord) -> logging.LogRecord:
-        record = super().prepare(record)
-        record.stack_info = None
-        return record
+        prepared: logging.LogRecord = super().prepare(record)
+        prepared.stack_info = None
+        return prepared
 
 
 class LoggingPlugin(Plugin):

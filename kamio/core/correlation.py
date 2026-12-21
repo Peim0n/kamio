@@ -45,7 +45,7 @@ class BaseCorrelationManager:
 
         key = (target_id, cind)
         loop = asyncio.get_running_loop()
-        fut = loop.create_future()
+        fut: asyncio.Future[Envelope] = loop.create_future()
         self._pending[key] = fut
 
         try:

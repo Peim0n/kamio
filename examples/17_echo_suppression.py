@@ -18,9 +18,9 @@
 
 ПОДВОХИ И КРАЕВЫЕ СЛУЧАИ:
 
-    1. Прямое присваивание state вызывает публикацию MQTT ТОЛЬКО если self.node
-       существует (не None).  Без node изменение применяется локально, но не
-       публикуется — логируется warning.
+    1. Явная запись через ``await self.<field>.set(...)`` публикует MQTT
+       ТОЛЬКО если self.node существует (не None).  Без node изменение
+       применяется локально, но не публикуется — логируется warning.
     2. Прямое присваивание вызывает AttributeError с подсказкой использовать set().
     3. Кэш эха ``_echo_cache`` ограничен 4096 записями.  При переполнении
        самые старые cinds вытесняются → подавление эха перестаёт работать для
@@ -114,7 +114,7 @@ async def test_assignment_with_node():
 
     # Утверждение: cind добавлен в кэш эха
     assert len(dev._echo_cache) == 1, (
-        "cind должен быть в _echo_cache после присваивания с node"
+        "cind должен быть в _echo_cache после set() с node"
     )
 
     # Утверждение: publish был вызван
@@ -210,8 +210,8 @@ async def test_cind_added_before_publish():
 
     await dev.power.set(True)
 
-    # Утверждение: cind в кэше сразу после присваивания (до await publish)
-    # Это доказывает, что добавление происходит синхронно в StateHandle.set
+    # Утверждение: cind в кэше сразу после set() (ещё до завершения publish)
+    # Это доказывает, что добавление происходит до ожидания публикации
     assert len(dev._echo_cache) == 1
 
     # Симулируем эхо: вызываем _handle_state с тем же cind
@@ -241,7 +241,7 @@ async def test_cind_added_before_publish():
 
 
 # =====================================================================
-# 6. threading.Lock (не asyncio.Lock) защищает кэш
+# 6. EchoCache lock-free (OrderedDict, атомарные операции)
 # =====================================================================
 
 def test_echo_cache_is_lock_free():
@@ -249,8 +249,8 @@ def test_echo_cache_is_lock_free():
 
     remember()/consume() состоят из O(1) словарных операций без await —
     для single-threaded event loop между ними нет точек переключения,
-    поэтому lock не нужен.  asyncio.Lock в StateHandle.set и вовсе
-    невозможен: StateHandle.set — синхронный метод.
+    поэтому lock не нужен.  Даже внутри StateHandle.set блокировка не
+    требуется: между remember() и consume() нет await.
     """
     dev = EchoDevice()
 
@@ -386,7 +386,7 @@ async def test_detect_echo_suppression_failure():
 
 
 # =====================================================================
-# 10. Полный цикл: присваивание → эхо → подавление → повторное изменение
+# 10. Полный цикл: изменение → эхо → подавление → повторное изменение
 # =====================================================================
 
 async def test_full_echo_cycle():
@@ -441,13 +441,13 @@ async def main():
     print("=" * 70)
 
     tests = [
-        ("1. Присваивание БЕЗ node — нет публикации", test_assignment_without_node),
-        ("2. Присваивание С node — cind в кэше, публикация идёт", test_assignment_with_node),
+        ("1. set() БЕЗ node — нет публикации", test_assignment_without_node),
+        ("2. set() С node — cind в кэше, публикация идёт", test_assignment_with_node),
         ("3. Прямое присваивание запрещено", test_direct_assignment),
         ("4. Переполнение кэша (4096) — старые cinds вытесняются", test_cache_overflow),
         ("5. cind добавляется ДО публикации (race condition)", test_cind_added_before_publish),
         ("6. EchoCache lock-free (OrderedDict, атомарные операции)", test_echo_cache_is_lock_free),
-        ("7. Публикация идёт отдельной задачей (не ждёт)", test_lock_not_held_during_publish),
+        ("7. cind запоминается до await публикации", test_lock_not_held_during_publish),
         ("8. _set_state обходит подавление эха", test_set_state_bypasses_echo_suppression),
         ("9. Обнаружение сбоя подавления через _echo_cache", test_detect_echo_suppression_failure),
         ("10. Полный цикл: изменение → эхо → подавление", test_full_echo_cycle),

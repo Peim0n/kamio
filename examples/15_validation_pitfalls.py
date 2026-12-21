@@ -92,13 +92,13 @@ async def test_apply_defaults_bypass_validation():
 
     ВНИМАНИЕ: Дефолтные значения НЕ валидируются. Если default нарушает
     min/max, это не будет обнаружено до первой попытки установить значение
-    через handle_state или __setattr__.
+    через handle_state или await self.<field>.set(...).
     """
     dev = SensorWithBadDefault()
     # Дефолт -10.0 нарушает min=0.0, но это не вызывает ошибку
     assert dev.pressure.get() == -10.0, "Дефолт -10.0 установлен без валидации min=0.0"
 
-    # Но прямое присваивание через __setattr__ валидирует!
+    # А вот явный вызов set() валидирует!
     try:
         await dev.pressure.set(-20.0)
         assert False, "Должно было вызвать ValueError для -20.0 < min=0.0"
@@ -125,8 +125,8 @@ async def test_string_coercion_min_max():
     к числу ("abc"), вызывает ValueError, а не тихо проходит.
 
     НЕПРАВИЛЬНО (если ожидается, что строка сохранится как строка):
-        dev.value = "42"
-        # Ожидаем dev.value == "42" — но будет 42.0 (float)!
+        await dev.value.set("42")
+        # Ожидаем dev.value.get() == "42" — но будет 42.0 (float)!
 
     ПРАВИЛЬНО:
         Понимать, что _validate_value делает type coercion:
@@ -174,10 +174,10 @@ async def test_choices_type_sensitivity():
     Даже если значение числовое по смыслу, тип должен совпадать.
 
     НЕПРАВИЛЬНО:
-        dev.level = "2"  # Ожидаем, что "2" == 2, но это не так!
+        await dev.level.set("2")  # Ожидаем, что "2" == 2, но это не так!
 
     ПРАВИЛЬНО:
-        dev.level = 2  # int 2 есть в choices (1, 2, 3)
+        await dev.level.set(2)  # int 2 есть в choices (1, 2, 3)
     """
     dev = ChoicesField()
 
@@ -212,7 +212,7 @@ async def test_bool_excluded_from_numeric_coercion():
     никакой неявной конвертации True в 1.0 или "True".
 
     НЕПРАВИЛЬНО (если ожидается, что True примется как 1.0):
-        dev.flag = True  # ValueError, а не 1.0!
+        await dev.flag.set(True)  # ValueError, а не 1.0!
 
     ПРАВИЛЬНО:
         Понимать, что bool отклоняется для не-bool полей, а bool-поле
@@ -520,10 +520,10 @@ async def test_set_state_bypasses_validation():
     dev._set_state(mode="invalid")
     assert dev.mode.get() == "invalid", "_set_state обошёл choices: 'invalid' принято"
 
-    # Для сравнения: __setattr__ валидирует
+    # Для сравнения: set() валидирует
     try:
         await dev.temperature.set(999.0)
-        assert False, "__setattr__ должен вызвать ValueError для 999.0 > max=100.0"
+        assert False, "set() должен вызвать ValueError для 999.0 > max=100.0"
     except ValueError:
         pass
 

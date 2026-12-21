@@ -627,4 +627,4 @@ def _load_config_file(file_path: str) -> Dict[str, Any]:
                     "PyYAML is required to reload .yaml configs. Install it: pip install pyyaml"
                 )
         loaded = json.load(f)
-        return loaded
+        return dict(loaded)

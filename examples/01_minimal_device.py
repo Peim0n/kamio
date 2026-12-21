@@ -193,7 +193,7 @@ async def demo_command_with_params(app: KamioApp, light: SmartLight):
 # =====================================================================
 # Поля state() поддерживают валидацию через min, max и choices.
 # При нарушении ограничений выбрасывается ValueError.
-# Это работает как при прямом присваивании, так и через handle_state().
+# Это работает как через await self.<field>.set(), так и через handle_state().
 
 async def demo_validation(app: KamioApp, light: SmartLight):
     """Показывает валидацию min/max/choices."""
@@ -208,7 +208,7 @@ async def demo_validation(app: KamioApp, light: SmartLight):
         print(f"brightness=300 отклонено: {e}")
 
     try:
-        await light.brightness.set(-10)  # < min (прямое присваивание)
+        await light.brightness.set(-10)  # < min
         print("ОШИБКА: должно было выбросить ValueError")
     except ValueError as e:
         print(f"brightness=-10 отклонено: {e}")
