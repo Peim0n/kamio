@@ -213,7 +213,15 @@ class KamioApp(
             state_manager=self.state,
             command_manager=self.commands,
             device_id=server_id or None,
+            remote_update_handler=self._on_remote_device_update,
         )
+
+        # Remote device ids this app is subscribed to via watch_device() —
+        # either explicitly or through watch= rules.  _manual_watched_ids
+        # come from watch_device(); _rule_watched_ids are derived from
+        # watch= rules so removing a rule can release its subscription.
+        self._watched_remote_ids: set = set()
+        self._manual_watched_ids: set = set()
 
         # Initialize before _install_mqtt_callbacks(): a callback that fires
         # in the window between install and these assignments would hit

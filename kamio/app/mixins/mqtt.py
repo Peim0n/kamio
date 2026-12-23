@@ -191,6 +191,10 @@ class MqttDispatchMixin:
             # running yet — start() subscribes everything itself).
             if self._is_running:
                 self._resubscribe_all_nodes()
+                # Snapshot: watch_device/unwatch may mutate the set from
+                # another thread while this callback iterates.
+                for remote_id in list(self._watched_remote_ids):
+                    self._subscribe_remote(remote_id)
             # Re-announce HA discovery on every (re)connect.  Discovery
             # configs are retained, so this is idempotent; it covers devices
             # created before the broker was reachable and announces that were

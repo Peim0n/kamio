@@ -5,6 +5,8 @@ import logging
 import signal
 from typing import Any, List, Optional
 
+from kamio.core import topics as mqtt_topics
+
 logger = logging.getLogger("Kamio.app")
 
 
@@ -131,6 +133,10 @@ class LifecycleMixin:
 
         # Mark as running only after all components have started successfully.
         self._is_running = True
+        # Remote devices watched before start() could not be subscribed
+        # earlier (_subscribe_remote no-ops while the app is not running).
+        for remote_id in list(self._watched_remote_ids):
+            self._subscribe_remote(remote_id)
         logger.info("KamioApp started")
         await self.hooks.trigger("on_after_start")
         await self.event_bus.publish("app_start", {})
@@ -191,6 +197,17 @@ class LifecycleMixin:
             await _safe("device_nodes.stop", _stop_device_nodes())
 
         await _safe("server_node.stop", self.server_node.stop())
+
+        # Drop remote-watch subscriptions explicitly so they do not linger
+        # on a user-supplied client or when clean_session is disabled.
+        # Watch state (_watched_remote_ids) intentionally survives —
+        # start() re-subscribes it.
+        if self._watched_remote_ids and self.mqtt_client is not None:
+            for remote_id in list(self._watched_remote_ids):
+                try:
+                    self.mqtt_client.unsubscribe(f"{mqtt_topics.BASE}/{remote_id}/#")
+                except Exception as e:
+                    logger.error(f"unsubscribe remote watch '{remote_id}' failed: {e}")
 
         # Unload plugins after nodes stop but before MQTT disconnect so
         # PluginContext tasks/subscriptions do not outlive shutdown.
