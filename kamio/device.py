@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import threading
 from collections import OrderedDict
 from typing import (
     TYPE_CHECKING,
@@ -22,6 +23,8 @@ from kamio.core.device_meta import DeviceMeta
 from kamio.core.envelope import Envelope
 from kamio.core.mixins import TaskManagerMixin
 from kamio.data_fields import Field
+from kamio.drivers.base import parse_set_field, set_command_name
+from kamio.errors import CommandNotFoundError, ValidationError
 
 if TYPE_CHECKING:
     from kamio.core.mqtt_nodes import DeviceNode
@@ -47,6 +50,7 @@ class EchoCache:
         self._limit = limit
         self._logger = logger if logger is not None else logging.getLogger(__name__)
         self._cinds: "OrderedDict[str, None]" = OrderedDict()
+        self._warned = False
 
     def remember(self, cind: str) -> None:
         """Register *cind*, evicting the oldest entries past the limit."""
@@ -54,9 +58,12 @@ class EchoCache:
         if len(self._cinds) > self._limit:
             while len(self._cinds) > self._limit:
                 self._cinds.popitem(last=False)
-            self._logger.warning(
-                "EchoCache limit (%s) exceeded; evicted pending state echo entries", self._limit
-            )
+            if not self._warned:
+                self._warned = True
+                self._logger.warning(
+                    "EchoCache limit (%s) exceeded; evicted pending state echo entries",
+                    self._limit,
+                )
 
     def consume(self, cind: str) -> bool:
         """Remove *cind* and return True if it was registered."""
@@ -65,6 +72,11 @@ class EchoCache:
             return True
         except KeyError:
             return False
+        finally:
+            # Re-arm the saturation warning once the cache drains below the
+            # limit — a re-saturating cache should warn again, not spam.
+            if self._warned and len(self._cinds) < self._limit:
+                self._warned = False
 
     def __contains__(self, cind: str) -> bool:
         return cind in self._cinds
@@ -146,7 +158,8 @@ def rule(
 
             @rule(fields=["power"])
             async def on_power_change(self, event: RuleEvent, app):
-                if event.data.get("power"):
+                changes = event.data.get(event.device_id, {})
+                if changes.get("power"):
                     print("Light turned on")
     """
 
@@ -224,6 +237,10 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
         self._on_state_changed: Optional[Callable[[str, str, Any, Any], Awaitable[None]]] = None
         self._on_rules_trigger: Optional[Callable[[str, Dict[str, Any]], Awaitable[None]]] = None
         self._field_values: dict[str, Any] = {}
+        # topic -> CustomNode name for register_async_callback callbacks.
+        self._callback_nodes: Dict[str, str] = {}
+        self._callback_seq = 0
+        self._callback_lock = threading.Lock()
         # Bounded set of our own published state cinds awaiting echo
         # suppression; oldest entries are evicted when the cap is hit.
         self._echo_cache = EchoCache(limit=4096, logger=self.logger)
@@ -231,11 +248,45 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
         # Apply default values for state and config fields
         self._apply_defaults()
 
-        # Apply constructor kwargs to matching state/config fields.  This lets
-        # callers pass field values directly to add_device() (e.g.
-        # ``add_device("ctrl", Controller, target_light_id="hallway_light")``)
-        # without overriding on_init just to read them.
-        self._set_state({key: value for key, value in kwargs.items() if key in self.Kamio_FIELDS})
+        # Apply constructor kwargs to matching fields, validating them the
+        # same way handle_state/handle_config do.  This lets callers pass
+        # field values directly to add_device() (e.g.
+        # ``add_device("ctrl", Controller, target=42)``) without overriding
+        # on_init just to read them.  Unknown kwargs are ignored with a
+        # warning so typos do not pass silently.
+        field_values: Dict[str, Any] = {}
+        for key, value in kwargs.items():
+            field = self.Kamio_FIELDS.get(key)
+            if field is None:
+                self.logger.warning(
+                    f"Device {self.device_type()}: unknown init kwarg '{key}' ignored"
+                )
+                continue
+            try:
+                valid = self._validate_value(field, value)
+            except ValueError as e:
+                raise ValueError(
+                    f"Device {self.device_type()}: invalid value for init field '{key}': {e}"
+                ) from e
+            if field.kind == "config":
+                setattr(self, key, valid)
+            else:
+                field_values[key] = valid
+        self._set_state(field_values)
+
+        # ``required`` is a declaration-time contract: warn once at init
+        # when a required field has neither a default nor an init value —
+        # the field is still usable, but the gap is visible in the log.
+        missing_required = [
+            name
+            for name, f in self.Kamio_FIELDS.items()
+            if f.required and self._get_field_value(name) is None
+        ]
+        if missing_required:
+            self.logger.warning(
+                f"Device {self.device_type()}: required fields without a value: "
+                f"{', '.join(missing_required)}"
+            )
 
     @property
     def app(self) -> KamioApp:
@@ -258,6 +309,15 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
                 f"Device {self.device_type()} is being re-attached to a different app"
             )
         self._app = value
+
+    @property
+    def attached_app(self) -> Optional[KamioApp]:
+        """The attached :class:`KamioApp`, or ``None`` if not registered.
+
+        Unlike :attr:`app` this never raises — use it from code paths that
+        must tolerate a detached device (handlers, callbacks).
+        """
+        return self._app
 
     @classmethod
     def device_type(cls) -> str:
@@ -294,6 +354,11 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
                 setattr(self, name, value)
             else:
                 self._field_values[name] = value
+
+    def _denied_command_names(self) -> frozenset:
+        """Command names denied by the app's ``denied_commands`` policy."""
+        app = self._app
+        return frozenset(app.denied_commands if app is not None else ())
 
     def _apply_defaults(self):
         """Initialize ordinary configuration attributes."""
@@ -424,59 +489,13 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
         return self._field_values.get(field_name, field.default)
 
     def _validate_value(self, field: Field, value: Any) -> Any:
-        """Validates field value. Raises ValueError on failure."""
-        if field.choices and value not in field.choices:
-            raise ValueError(
-                f"Invalid value for {field.name}: {value}. Must be one of {field.choices}"
-            )
+        """Validates field value. Raises ValueError on failure.
 
-        # Runtime values must match the declared annotation.  ``bool`` is
-        # special in both directions: it is a subclass of ``int`` and
-        # ``bool("x")`` silently turns any non-empty string into True, so a
-        # bool field accepts only real bools, and a bool value is never
-        # coerced into a non-bool field.  For other concrete types we
-        # coerce where possible ("42" → 42 for an int field) and reject
-        # what cannot be converted.
-        python_type = field.python_type
-        if isinstance(python_type, type):
-            if python_type is bool:
-                if not isinstance(value, bool):
-                    raise ValueError(f"Invalid type for {field.name}: expected bool, got {value!r}")
-            elif value is not None:
-                if isinstance(value, bool):
-                    raise ValueError(
-                        f"Invalid type for {field.name}: expected "
-                        f"{python_type.__name__}, got bool {value!r}"
-                    )
-                if not isinstance(value, python_type):
-                    try:
-                        value = python_type(value)
-                    except (TypeError, ValueError) as e:
-                        raise ValueError(
-                            f"Invalid type for {field.name}: expected "
-                            f"{python_type.__name__}, got {value!r}"
-                        ) from e
-
-        # Attempt numeric coercion for min/max validation so that string
-        # values like "42" are still range-checked.  If the value cannot be
-        # coerced to a number, the min/max check is skipped (the field's
-        # own type coercion happens elsewhere).
-        numeric_value: Optional[float] = None
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            numeric_value = float(value)
-        elif isinstance(value, str):
-            try:
-                numeric_value = float(value)
-            except ValueError:
-                pass
-
-        if field.min is not None and numeric_value is not None and numeric_value < field.min:
-            raise ValueError(f"Value for {field.name} is too low: {value} < {field.min}")
-
-        if field.max is not None and numeric_value is not None and numeric_value > field.max:
-            raise ValueError(f"Value for {field.name} is too high: {value} > {field.max}")
-
-        return value
+        Thin delegate to :meth:`Field.validate` — the validation contract
+        lives on the field itself so class-definition checks (metaclass)
+        and runtime checks share one implementation.
+        """
+        return field.validate(value)
 
     async def set_state(self, data: Optional[dict] = None, **fields) -> dict:
         """Set this device's state. From another device use ``ctx.set_state(...)``."""
@@ -532,6 +551,7 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
             ValueError: If a value fails min/max/choices validation.
         """
         validated: Dict[str, Any] = {}
+        denied = self._denied_command_names()
 
         for key, value in data.items():
             field = self.Kamio_FIELDS.get(key)
@@ -544,9 +564,19 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
                     f"is not a writable state — ignored"
                 )
                 continue
+            # A state write is a ``set_<field>`` command: the denied_commands
+            # policy applies here exactly as it does in handle_command, and
+            # must be enforced before the driver is ever touched.
+            command_name = set_command_name(key)
+            if command_name in denied:
+                self.logger.warning(
+                    f"handle_state: command '{command_name}' is denied by policy — "
+                    f"field '{key}' skipped"
+                )
+                continue
             validated[key] = self._validate_value(field, value)
 
-        if getattr(getattr(self, "_app", None), "dry_run", False) is True:
+        if self._app is not None and self._app.dry_run is True:
             # Dry-run: validate and report what would change without
             # touching the driver or the stored state.
             return {"dry_run": True, "would_apply": validated}
@@ -555,7 +585,16 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
         for key, valid_value in validated.items():
             if self.driver:
                 try:
-                    await self.driver.execute(f"set_{key}", {"value": valid_value})
+                    # Field metadata may carry driver_params (e.g.
+                    # ``state(writable=True, driver_params={"pin": 17})``)
+                    # which are merged into the command params so drivers
+                    # that need addressing (GPIO pin, Modbus address) can be
+                    # driven through plain state fields.  ``value`` always
+                    # wins over a stray driver_params["value"].
+                    field_obj = self.Kamio_FIELDS[key]
+                    driver_params = dict(field_obj.metadata.get("driver_params") or {})
+                    driver_params["value"] = valid_value
+                    await self.driver.execute(set_command_name(key), driver_params)
                 except NotImplementedError:
                     # Driver does not implement set_*; fall through to in-memory update.
                     pass
@@ -572,7 +611,9 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
         Apply a dict of configuration changes to this device.
 
         Only fields declared with :func:`config` are applied;
-        others are silently ignored.
+        others are silently ignored.  Validation is atomic — like
+        :meth:`handle_state`, either every field applies or the call
+        raises before any attribute is touched.
 
         Args:
             data: Mapping of config field name → new value.
@@ -583,14 +624,17 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
         Raises:
             ValueError: If a value fails validation constraints.
         """
-        applied_changes = {}
+        # Validate every field before applying any — same atomicity
+        # contract as handle_state: one bad value aborts the whole batch
+        # instead of leaving a partially applied config.
+        validated = {}
         for key, value in data.items():
             field = self.Kamio_FIELDS.get(key)
-            if field and field.kind == "config":
-                valid_value = self._validate_value(field, value)
-                setattr(self, key, valid_value)
-                applied_changes[key] = valid_value
-        return applied_changes
+            if field is not None and field.kind == "config":
+                validated[key] = self._validate_value(field, value)
+        for key, valid_value in validated.items():
+            setattr(self, key, valid_value)
+        return validated
 
     def get_state_snapshot(self) -> Dict[str, Any]:
         """Return current values of all ``state`` fields."""
@@ -658,6 +702,10 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
                     "writable": f.writable,
                     "unit": getattr(f, "unit", None),
                     "required": getattr(f, "required", False),
+                    "description": f.description or "",
+                    "min": f.min,
+                    "max": f.max,
+                    "choices": cls._jsonable(list(f.choices)) if f.choices is not None else None,
                 }
                 for n, f in cls.Kamio_FIELDS.items()
             },
@@ -713,11 +761,20 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
         values = {}
         for name, value in {**(data or {}), **fields}.items():
             field = self.Kamio_FIELDS.get(name)
-            if field is not None:
-                if field.kind != "telemetry":
-                    raise ValueError(f"'{name}' is not a telemetry field")
-                if value is not None and not (isinstance(value, float) and math.isnan(value)):
-                    value = self._validate_value(field, value)
+            if field is None:
+                raise ValidationError(
+                    f"publish_telemetry: unknown field '{name}'",
+                    field=name,
+                    value=value,
+                )
+            if field.kind != "telemetry":
+                raise ValidationError(
+                    f"'{name}' is a {field.kind} field, not telemetry",
+                    field=name,
+                    value=value,
+                )
+            if value is not None and not (isinstance(value, float) and math.isnan(value)):
+                value = self._validate_value(field, value)
             values[name] = value
         self._field_values.update(values)
         if not self.enable_telemetry:
@@ -792,19 +849,27 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
                 else:
                     self._cb(topic, payload)
 
-        node_name = f"_cb_{id(callback)}"
-        # Clean up any existing callback node for the same topic so that
-        # re-registering doesn't leak old subscriptions.
-        for existing_name in list(self.app.list_custom_nodes()):
-            if not existing_name.startswith("_cb_"):
-                continue
-            existing_node = self.app.get_custom_node(existing_name)
-            if existing_node and existing_node.topic_prefix == topic:
-                self.app.unregister_custom_node(existing_name)
+        # Re-registering the same topic replaces the previous callback —
+        # tracked explicitly in _callback_nodes, no name-prefix scanning.
         node = _CallbackNode(self.node.mqtt, topic, callback)
-        # register_node() starts the node immediately when the app is
-        # already running (documented CustomNode lifecycle).
-        self.app.register_custom_node(node_name, node)
+        with self._callback_lock:
+            app = self.app
+            old_name = self._callback_nodes.pop(topic, None)
+            if old_name is not None:
+                app.unregister_custom_node(old_name)
+            # A re-added device restarts _callback_seq at 0 — skip names
+            # still owned by stale registrations instead of colliding.
+            # (isinstance, not truthiness — a MagicMock manager must not
+            # look like "every name is taken".)
+            self._callback_seq += 1
+            node_name = f"cb_{self.node.device_id}_{self._callback_seq}"
+            while isinstance(app.get_custom_node(node_name), CustomNode):
+                self._callback_seq += 1
+                node_name = f"cb_{self.node.device_id}_{self._callback_seq}"
+            # register_node() starts the node immediately when the app is
+            # already running (documented CustomNode lifecycle).
+            app.register_custom_node(node_name, node)
+            self._callback_nodes[topic] = node_name
         self.logger.debug(f"Registered async callback for topic: {topic}")
 
     def unregister_async_callback(self, topic: str) -> None:
@@ -814,25 +879,54 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
         """
         if not self.node:
             return
-        # Remove all callback nodes whose topic_prefix matches.
-        for name in list(self.app.list_custom_nodes()):
-            if not name.startswith("_cb_"):
-                continue
-            node = self.app.get_custom_node(name)
-            if node and node.topic_prefix == topic:
-                self.app.unregister_custom_node(name)
-                self.logger.debug(f"Unregistered async callback for topic: {topic}")
-                return
+        app = self.attached_app
+        if app is None:
+            # Device detached from its app — the manager is gone; just drop
+            # the bookkeeping so a later attach starts clean.
+            self._callback_nodes.clear()
+            return
+        node_name = self._callback_nodes.pop(topic, None)
+        if node_name is not None:
+            app.unregister_custom_node(node_name)
+            self.logger.debug(f"Unregistered async callback for topic: {topic}")
+
+    def _drain_callback_nodes(self) -> None:
+        """Unregister every CustomNode created by ``register_async_callback``.
+
+        Called when the device is removed permanently — the nodes live on the
+        app's CustomNodeManager and would otherwise keep their subscriptions
+        (and closures over the dead device) alive.
+        """
+        from kamio.core.custom_nodes import CustomNode
+
+        app = self.attached_app
+        names = list(self._callback_nodes.values())
+        self._callback_nodes.clear()
+        if app is None:
+            return
+        for node_name in names:
+            if isinstance(app.get_custom_node(node_name), CustomNode):
+                app.unregister_custom_node(node_name)
 
     async def handle_command(self, method_name: str, params: dict) -> Any:
         """
         Execute a device command by name.
 
-        If a driver is attached, the command is forwarded to it first.
-        Falls back to the method decorated with :func:`command` on the class.
-        For writable state fields, ``set_<field>`` commands are auto-routed
-        to :meth:`handle_state` for Home Assistant compatibility.
-        Publishes a ``device_command_executed`` event on success.
+        Executes in a fixed order: **policy → set_<field> route → driver → @command**.
+
+        1. ``denied_commands`` / ``dry_run`` are checked *first* — a denied or
+           dry-run command must never reach the driver.
+        2. ``set_<field>`` naming a writable ``state`` field routes through
+           :meth:`handle_state`, so it gets identical validation,
+           ``driver_params`` merging, driver execution and rule triggering
+           as a plain state write.  An explicit ``@command`` with the same
+           name takes precedence over this auto-route.
+        3. The attached driver gets the command via ``driver.execute``.
+        4. A method decorated with :func:`command` on the class runs.
+
+        Note: routed ``set_<field>`` commands forward only ``value`` /
+        ``field_value`` to :meth:`handle_state`; additional addressing
+        parameters belong in the field's ``driver_params`` metadata.
 
         Args:
             method_name: Name of the command (matches the decorated method name).
@@ -842,9 +936,39 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
             Whatever the command function returns.
 
         Raises:
-            AttributeError: If the command name is not registered.
-            Exception:      Re-raises driver errors (after logging).
+            CommandNotFoundError: If the command name is not registered.
+            Exception:           Re-raises driver errors (after logging).
         """
+        app = self._app
+        if method_name in self._denied_command_names():
+            raise ValueError(f"handle_command: command '{method_name}' is denied by policy")
+        if app is not None and app.dry_run is True:
+            return {"dry_run": True, "command": method_name, "params": params}
+
+        method = self.Kamio_COMMANDS.get(method_name)
+
+        # set_<field> for a writable state field is a state write — route it
+        # through handle_state *before* the driver so the value is validated
+        # and the stored state actually changes (a driver claiming set_* must
+        # not bypass field validation or leave device state stale).
+        if method is None:
+            field_name = parse_set_field(method_name)
+            if field_name is not None:
+                field = self.Kamio_FIELDS.get(field_name)
+                if field is not None and field.kind == "state" and field.writable:
+                    if "value" in params:
+                        value = params["value"]
+                    elif "field_value" in params:
+                        value = params["field_value"]
+                    else:
+                        raise ValidationError(
+                            f"Command '{method_name}' requires a 'value' parameter",
+                            field=field_name,
+                        )
+                    result = await self.handle_state({field_name: value})
+                    await self._publish_command_executed(method_name, params, result)
+                    return result
+
         if self.driver:
             try:
                 result = await self.driver.execute(method_name, params)
@@ -856,26 +980,9 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
                 self.logger.error(f"Driver command execution failed: {e}")
                 raise
 
-        app = getattr(self, "_app", None)
-        if app is not None and method_name in getattr(app, "_denied_commands", []):
-            raise ValueError(f"handle_command: command '{method_name}' is denied by policy")
-        if app is not None and getattr(app, "dry_run", False) is True:
-            return {"dry_run": True, "command": method_name, "params": params}
-
-        method = self.Kamio_COMMANDS.get(method_name)
         if not method:
-            # Auto-route set_<field> commands to handle_state for HA compatibility.
-            if method_name.startswith("set_"):
-                field_name = method_name[4:]
-                if field_name in self.Kamio_FIELDS:
-                    field = self.Kamio_FIELDS[field_name]
-                    if field.kind == "state" and field.writable:
-                        value = params.get("value", params.get("field_value"))
-                        result = await self.handle_state({field_name: value})
-                        await self._publish_command_executed(method_name, params, result)
-                        return result
             available = list(self.Kamio_COMMANDS.keys())
-            raise AttributeError(
+            raise CommandNotFoundError(
                 f"Command '{method_name}' not found on {self.device_type()!r}. "
                 f"Available commands: {available}"
             )

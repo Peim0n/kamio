@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Type
 
@@ -65,14 +66,22 @@ class DeviceRegistryMixin:
         """Register a device class so it can be instantiated by type name."""
         self.registry.register_class(device_class)
 
-        # Auto-register device rules
+        # Auto-register device rules.  A single invalid rule (e.g. a typo'd
+        # ``fields=`` name) must not sink the whole class registration —
+        # the error is logged and the remaining rules still apply.
         if hasattr(device_class, "Kamio_RULES") and device_class.Kamio_RULES:
             for rule_name, rule_func in device_class.Kamio_RULES.items():
                 fields = getattr(rule_func, "_rule_fields", None)
                 description = getattr(rule_func, "_rule_description", None)
-                self.add_rule(
-                    rule_func, device=device_class, fields=fields, description=description
-                )
+                try:
+                    self.add_rule(
+                        rule_func, device=device_class, fields=fields, description=description
+                    )
+                except Exception as e:
+                    logger.error(
+                        f"Failed to register rule '{rule_name}' on "
+                        f"{device_class.__name__}: {e}"
+                    )
 
         logger.info(f"Registered device: {device_class.__name__}")
 
@@ -89,14 +98,72 @@ class DeviceRegistryMixin:
         """
         cls = self.registry.get_class(device_type)
         if not cls:
-            raise ValueError(f"Device type '{device_type}' not registered")
+            from kamio.errors import DeviceNotFoundError
 
-        # Separate constructor kwargs from on_init kwargs so on_init does not
-        # receive unexpected parameters like 'driver' or 'keepalive_interval'.
-        init_kwargs = {k: v for k, v in kwargs.items() if k not in ("driver", "keepalive_interval")}
-        device_instance = cls(**kwargs)
+            raise DeviceNotFoundError(f"Device type '{device_type}' not registered")
+
+        # kwargs serve two consumers: the Device constructor (field values,
+        # ``driver``, ``keepalive_interval``) and ``on_init`` (its declared
+        # parameters).  Constructor kwargs are filtered to real fields so a
+        # parameter meant only for ``on_init`` is not misreported as an
+        # unknown init kwarg; ``on_init`` receives only what its signature
+        # accepts (or everything when it declares ``**kwargs``).  Anything
+        # left over is neither a field nor an on_init parameter — a likely
+        # typo — and is warned about once here.  When ``on_init`` is not
+        # overridden at all, extra kwargs are meaningless and always warned.
+        field_names = set(cls.Kamio_FIELDS)
+        driver_keys = {"driver", "keepalive_interval"}
+        ctor_kwargs = {
+            k: v for k, v in kwargs.items() if k in driver_keys or k in field_names
+        }
+        device_instance = cls(**ctor_kwargs)
         device_instance.app = self
-        await device_instance.on_init(**init_kwargs)
+
+        on_init_overridden = type(device_instance).on_init is not Device.on_init
+        extra_kwargs = {k: v for k, v in kwargs.items() if k not in driver_keys}
+        if extra_kwargs:
+            # Only pay for signature inspection when kwargs could reach
+            # on_init — the common no-kwargs path calls it directly.
+            on_init = device_instance.on_init
+            try:
+                on_init_sig = inspect.signature(on_init)
+            except (TypeError, ValueError):
+                on_init_sig = None
+            if on_init_sig is None:
+                on_init_params: set = set()
+                accepts_var_kw = True
+            else:
+                on_init_params = {
+                    name
+                    for name, p in on_init_sig.parameters.items()
+                    if p.kind
+                    in (
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        inspect.Parameter.KEYWORD_ONLY,
+                    )
+                }
+                accepts_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in on_init_sig.parameters.values()
+                )
+            init_kwargs = dict(extra_kwargs)
+            if not accepts_var_kw:
+                init_kwargs = {k: v for k, v in init_kwargs.items() if k in on_init_params}
+            for key in extra_kwargs:
+                if key in field_names:
+                    continue
+                consumed_by_on_init = on_init_overridden and (
+                    accepts_var_kw or key in on_init_params
+                )
+                if not consumed_by_on_init:
+                    logger.warning(
+                        f"create_device: unknown kwarg '{key}' for device type "
+                        f"'{device_type}' — not a field, driver option, or on_init "
+                        "parameter; ignored"
+                    )
+            await device_instance.on_init(**init_kwargs)
+        else:
+            await device_instance.on_init()
 
         node = DeviceNode(device_id=device_id, mqtt_client=self.mqtt_client)
         device_instance.node = node
@@ -106,6 +173,9 @@ class DeviceRegistryMixin:
 
         # Register instance and node before starting so dispatch works.
         self.registry.register_instance(device_id, device_instance)
+        # Deferred validation for watch= rules registered before this device
+        # existed — typos surface as errors instead of dead rules.
+        self.validate_watch_for_device(device_id)
         with self._device_nodes_lock:
             self._device_nodes[device_id] = node
 
@@ -124,7 +194,7 @@ class DeviceRegistryMixin:
                     "device": device_instance,
                 },
             )
-            if getattr(self, "_ha_discovery_enabled", False):
+            if self.ha_discovery_enabled:
                 try:
                     await self.ha_discovery.announce(device_instance)
                 except Exception as e:
@@ -141,6 +211,7 @@ class DeviceRegistryMixin:
                 await node.stop()
             except Exception as stop_err:
                 logger.warning(f"Error stopping node during rollback: {stop_err}")
+            device_instance._drain_callback_nodes()
             with self._device_nodes_lock:
                 self._device_nodes.pop(device_id, None)
             self.registry.unregister_instance(device_id)
@@ -168,7 +239,7 @@ class DeviceRegistryMixin:
         )
 
         # Clear HA discovery entries so HA doesn't show the device as unavailable.
-        if getattr(self, "_ha_discovery_enabled", False) and self.ha_discovery is not None:
+        if self.ha_discovery_enabled and self.ha_discovery is not None:
             try:
                 await self.ha_discovery.clear(device_instance)
             except Exception as e:
@@ -179,6 +250,11 @@ class DeviceRegistryMixin:
             if node:
                 await node.stop()
         finally:
+            # Callback CustomNodes live on the app's CustomNodeManager —
+            # drain them so their subscriptions and closures over the
+            # removed device cannot keep firing (and their cb_<id>_<seq>
+            # names don't collide with a re-added device).
+            device_instance._drain_callback_nodes()
             # Registration is dropped even when node.stop() raises so the
             # device cannot linger in a half-removed state.
             with self._device_nodes_lock:
@@ -209,21 +285,29 @@ class DeviceRegistryMixin:
                 f"add_device: device with id '{device_id}' is already registered. "
                 f"Use a unique device_id or call remove_device('{device_id}') first."
             )
-        if self._max_devices and len(self.registry.instances) >= self._max_devices:
+        if self.max_devices and len(self.registry.instances) >= self.max_devices:
             from kamio.errors import PolicyError
 
             raise PolicyError(
-                f"add_device: device limit {self._max_devices} reached "
+                f"add_device: device limit {self.max_devices} reached "
                 f"({len(self.registry.instances)} active)"
             )
         driver = kwargs.get("driver")
-        if driver is not None and self._allowed_drivers is not None:
+        if driver is not None and self.allowed_drivers is not None:
             from kamio.errors import DriverNotAllowedError
 
-            if type(driver).__name__ not in self._allowed_drivers:
+            # Exact match only: a string entry matches the driver's class
+            # name; a type entry matches the driver's exact class — a
+            # subclass or a renamed class does not slip through the policy.
+            permitted = any(
+                (isinstance(allowed, str) and type(driver).__name__ == allowed)
+                or (isinstance(allowed, type) and type(driver) is allowed)
+                for allowed in self.allowed_drivers
+            )
+            if not permitted:
                 raise DriverNotAllowedError(
                     f"add_device: driver '{type(driver).__name__}' is not in "
-                    f"allowed_drivers {self._allowed_drivers}"
+                    f"allowed_drivers {self.allowed_drivers}"
                 )
         device_type = device_class.device_type()
         if device_type not in self.registered_types:

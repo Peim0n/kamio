@@ -94,7 +94,7 @@ async def test_plugin_events_bus_published():
     events = []
     app.subscribe_event("plugin_loaded", lambda d: events.append(d))
     await app.load_plugin(AlphaPlugin)
-    assert any(e.get("plugin_name") == "alpha" for e in events)
+    assert any(e["data"].get("plugin_name") == "alpha" for e in events)
     await app.unload_plugin("alpha")
 
 
@@ -199,7 +199,7 @@ async def test_plugin_context_helpers():
     received = []
     app.event_bus.subscribe("plugin_evt", lambda d: received.append(d))
     await ctx.publish_event("plugin_evt", {"x": 1})
-    assert received and received[0]["x"] == 1
+    assert received and received[0]["data"]["x"] == 1
 
     regs = ctx.registrations
     assert "events" in regs and "hooks" in regs

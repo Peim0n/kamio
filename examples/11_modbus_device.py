@@ -302,16 +302,18 @@ class IndustrialController(Device):
 # Подписчики на события для логирования
 # =====================================================================
 
-async def on_state_changed(data: Dict[str, Any]) -> None:
-    """Логирование изменений состояния."""
+async def on_state_changed(env: Dict[str, Any]) -> None:
+    """Логирование изменений состояния (payload в env["data"])."""
+    data = env["data"]
     logger.info(
         f"[state] {data['device_id']}.{data['field']}: "
         f"{data['old_value']} -> {data['new_value']}"
     )
 
 
-async def on_command_executed(data: Dict[str, Any]) -> None:
-    """Логирование выполнения команд."""
+async def on_command_executed(env: Dict[str, Any]) -> None:
+    """Логирование выполнения команд (payload в env["data"])."""
+    data = env["data"]
     logger.info(
         f"[command] {data['device_id']}.{data['command']}("
         f"params={data['params']}) -> {data['result']}"

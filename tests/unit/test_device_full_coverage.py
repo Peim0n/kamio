@@ -747,46 +747,45 @@ def test_unregister_async_callback_no_node():
 def test_register_async_callback_with_app():
     """register_async_callback should register a CustomNode with the app."""
     app = MagicMock()
-    # Include a non-_cb_ node to verify the continue branch (line 647).
-    app.list_custom_nodes = MagicMock(return_value=["regular_node"])
-    app.get_custom_node = MagicMock(return_value=MagicMock(topic_prefix="other"))
     app.register_custom_node = MagicMock()
     app.is_running = False
 
     d = FullDevice()
     d._app = app
     d.node = MagicMock()
+    d.node.device_id = "dev1"
     d.node.mqtt = MagicMock()
 
     cb = lambda t, p: None  # noqa: E731
     d.register_async_callback("test/topic", cb)
     app.register_custom_node.assert_called_once()
-    # Node name should start with _cb_.
+    # Node name is derived from the device id and a per-device sequence.
     name = app.register_custom_node.call_args.args[0]
-    assert name.startswith("_cb_")
-    # Should not have unregistered the regular node.
-    app.unregister_custom_node.assert_not_called()
+    assert name == "cb_dev1_1"
+    # Callback bookkeeping maps the topic to the node name.
+    assert d._callback_nodes == {"test/topic": name}
 
 
 def test_register_async_callback_replaces_existing():
-    """register_async_callback should unregister old callback for same topic."""
+    """Re-registering the same topic unregisters the previous callback node."""
     app = MagicMock()
-    # Simulate an existing callback node for the same topic.
-    existing_node = MagicMock()
-    existing_node.topic_prefix = "test/topic"
-    app.list_custom_nodes = MagicMock(return_value=["_cb_existing"])
-    app.get_custom_node = MagicMock(return_value=existing_node)
-    app.unregister_custom_node = MagicMock()
     app.register_custom_node = MagicMock()
+    app.unregister_custom_node = MagicMock()
     app.is_running = False
 
     d = FullDevice()
     d._app = app
     d.node = MagicMock()
+    d.node.device_id = "dev1"
     d.node.mqtt = MagicMock()
 
     d.register_async_callback("test/topic", lambda t, p: None)
-    app.unregister_custom_node.assert_called_once_with("_cb_existing")
+    first_name = app.register_custom_node.call_args.args[0]
+    d.register_async_callback("test/topic", lambda t, p: None)
+    app.unregister_custom_node.assert_called_once_with(first_name)
+    second_name = app.register_custom_node.call_args_list[-1].args[0]
+    assert second_name != first_name
+    assert d._callback_nodes == {"test/topic": second_name}
 
 
 def test_register_async_callback_starts_node_if_app_running():
@@ -808,29 +807,28 @@ def test_register_async_callback_starts_node_if_app_running():
 
 
 def test_unregister_async_callback_finds_and_removes():
-    """unregister_async_callback should find and remove matching callback."""
+    """unregister_async_callback removes the node tracked for the topic."""
     app = MagicMock()
-    existing_node = MagicMock()
-    existing_node.topic_prefix = "test/topic"
-    app.list_custom_nodes = MagicMock(return_value=["_cb_123"])
-    app.get_custom_node = MagicMock(return_value=existing_node)
+    app.register_custom_node = MagicMock()
     app.unregister_custom_node = MagicMock()
+    app.is_running = False
 
     d = FullDevice()
     d._app = app
     d.node = MagicMock()
+    d.node.device_id = "dev1"
+    d.node.mqtt = MagicMock()
 
+    d.register_async_callback("test/topic", lambda t, p: None)
+    node_name = app.register_custom_node.call_args.args[0]
     d.unregister_async_callback("test/topic")
-    app.unregister_custom_node.assert_called_once_with("_cb_123")
+    app.unregister_custom_node.assert_called_once_with(node_name)
+    assert "test/topic" not in d._callback_nodes
 
 
 def test_unregister_async_callback_not_found():
-    """unregister_async_callback should be a no-op if no matching callback."""
+    """unregister_async_callback is a no-op for an unknown topic."""
     app = MagicMock()
-    app.list_custom_nodes = MagicMock(return_value=["_cb_other"])
-    existing_node = MagicMock()
-    existing_node.topic_prefix = "other/topic"
-    app.get_custom_node = MagicMock(return_value=existing_node)
     app.unregister_custom_node = MagicMock()
 
     d = FullDevice()
@@ -841,20 +839,27 @@ def test_unregister_async_callback_not_found():
     app.unregister_custom_node.assert_not_called()
 
 
-def test_unregister_async_callback_skips_non_cb_nodes():
-    """unregister_async_callback should skip nodes not starting with _cb_."""
+def test_unregister_async_callback_only_removes_matching_topic():
+    """Unregistering one topic leaves other registered callbacks intact."""
     app = MagicMock()
-    app.list_custom_nodes = MagicMock(return_value=["regular_node"])
-    app.get_custom_node = MagicMock()
+    app.register_custom_node = MagicMock()
     app.unregister_custom_node = MagicMock()
+    app.is_running = False
 
     d = FullDevice()
     d._app = app
     d.node = MagicMock()
+    d.node.device_id = "dev1"
+    d.node.mqtt = MagicMock()
 
-    d.unregister_async_callback("test/topic")
-    # Should not have called get_custom_node for non-_cb_ nodes.
-    app.get_custom_node.assert_not_called()
+    d.register_async_callback("topic/a", lambda t, p: None)
+    d.register_async_callback("topic/b", lambda t, p: None)
+    name_a = app.register_custom_node.call_args_list[0].args[0]
+    name_b = app.register_custom_node.call_args_list[1].args[0]
+
+    d.unregister_async_callback("topic/a")
+    app.unregister_custom_node.assert_called_once_with(name_a)
+    assert d._callback_nodes == {"topic/b": name_b}
 
 
 @pytest.mark.asyncio

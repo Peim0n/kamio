@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, Callable, List, Optional, Type
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Type
 
 from kamio.core.rules import Rule
 from kamio.device import Device
@@ -25,6 +25,8 @@ class RuleRegistryMixin:
         enabled: bool = True,
         run_on_start: bool = False,
         description: Optional[str] = None,
+        watch: Optional[Dict[str, List[str]]] = None,
+        condition: Optional[Callable] = None,
     ):
         """Decorator to register an automation rule.
 
@@ -35,6 +37,10 @@ class RuleRegistryMixin:
             enabled: Whether the rule is enabled (default ``True``).
             run_on_start: Whether to run the rule once on app start (default ``False``).
             description: Optional human-readable description.
+            watch: Optional ``{device_id: [field, ...]}`` instance-level watch
+                map for cross-device rules.
+            condition: Optional ``condition(state) -> bool`` gate evaluated
+                against the ``{device_id: {field: value}}`` snapshot.
 
         Returns:
             A decorator that registers the decorated function as a rule.
@@ -49,6 +55,8 @@ class RuleRegistryMixin:
                 "enabled": enabled,
                 "run_on_start": run_on_start,
                 "description": description,
+                "watch": watch,
+                "condition": condition,
             }
             self.add_rule(
                 rule_func,
@@ -58,6 +66,8 @@ class RuleRegistryMixin:
                 enabled=enabled,
                 run_on_start=run_on_start,
                 description=description,
+                watch=watch,
+                condition=condition,
             )
             return func
 
@@ -73,6 +83,8 @@ class RuleRegistryMixin:
         enabled: bool = True,
         run_on_start: bool = False,
         description: Optional[str] = None,
+        watch: Optional[Dict[str, List[str]]] = None,
+        condition: Optional[Callable] = None,
     ) -> Callable:
         """Register a rule function.
 
@@ -84,6 +96,14 @@ class RuleRegistryMixin:
             enabled: Whether the rule is enabled (default ``True``).
             run_on_start: Whether to run the rule once on app start (default ``False``).
             description: Optional human-readable description.
+            watch: Optional ``{device_id: [field, ...]}`` instance-level watch
+                map — the rule is evaluated when a watched field of a watched
+                device changes.  Cannot be combined with ``device``,
+                ``fields`` or ``interval``.
+            condition: Optional ``condition(state) -> bool`` gate evaluated
+                against the ``{device_id: {field: value}}`` state snapshot
+                after a trigger match; the rule runs only when it returns
+                truthy.  Cannot be combined with ``interval``.
 
         Returns:
             The registered function.
@@ -104,14 +124,39 @@ class RuleRegistryMixin:
                 f"both 'interval' and 'fields' — they are mutually exclusive."
             )
         if device is not None and fields is not None:
-            known = set(device.Kamio_FIELDS.keys())
-            unknown = [f for f in fields if f not in known]
-            if unknown:
-                logger.warning(
-                    f"add_rule: rule '{getattr(func, '__name__', func)}' watches fields "
-                    f"{unknown!r} which do not exist on {device.__name__}. "
+            # Same strictness as ``watch``: a typo'd field name would create
+            # a silently dead rule, so it is a hard error at registration.
+            # The check uses the union of fields over all registered
+            # subclasses — a polymorphic base (``device=Device``, or an
+            # intermediate base class) declares no fields itself but still
+            # legitimately watches fields its subclasses provide.
+            known: Dict[str, Any] = dict(device.Kamio_FIELDS)
+            for cls in self.registry.classes.values():
+                if isinstance(cls, type) and issubclass(cls, device):
+                    known.update(cls.Kamio_FIELDS)
+            problems = []
+            if known:
+                # An empty union means a pure base class (or no device
+                # classes registered yet) — nothing to check against, so
+                # validation is deferred to the dispatch path, like
+                # ``watch`` on not-yet-added devices.
+                for field_name in fields:
+                    field_obj = known.get(field_name)
+                    if field_obj is None:
+                        problems.append(f"unknown field {field_name!r}")
+                    elif field_obj.kind not in ("state", "telemetry"):
+                        problems.append(
+                            f"field {field_name!r} has kind {field_obj.kind!r} "
+                            "(only state/telemetry fields trigger rules)"
+                        )
+            if problems:
+                raise ValueError(
+                    f"add_rule: rule '{getattr(func, '__name__', func)}' watches "
+                    f"{problems} on {device.__name__}. "
                     f"Known fields: {sorted(known)}"
                 )
+        if watch is not None:
+            self._validate_watch(func, watch)
         rule_obj = Rule(
             func,
             device_class=device,
@@ -120,12 +165,90 @@ class RuleRegistryMixin:
             enabled=enabled,
             run_on_start=run_on_start,
             description=description,
+            watch=watch,
+            condition=condition,
         )
         self.rules.add_rule(rule_obj)
         self._audit("add_rule", rule=getattr(func, "__name__", str(func)))
         self._schedule_when_running(self.hooks.trigger("on_rule_added", rule_obj))
         self._schedule_when_running(self.event_bus.publish("rule_added", {"rule": rule_obj}))
         return func
+
+    def _validate_watch(self: Any, func: Callable, watch: Dict[str, List[str]]) -> None:
+        """Validate a ``watch`` map against currently registered devices.
+
+        Devices that do not exist *yet* are skipped here — their fields are
+        validated by :meth:`validate_watch_for_device` when the device is
+        added, so a rule may be registered before its devices.
+        """
+        rule_name = getattr(func, "__name__", str(func))
+        for device_id, watched_fields in watch.items():
+            device = self.registry.get_instance(device_id)
+            if device is None:
+                logger.warning(
+                    f"add_rule: rule '{rule_name}' watches device '{device_id}' "
+                    "which is not registered yet — fields will be validated "
+                    "when the device is added"
+                )
+                continue
+            self._check_watch_fields(rule_name, device_id, device, watched_fields, strict=True)
+
+    def _check_watch_fields(
+        self: Any,
+        rule_name: str,
+        device_id: str,
+        device: Device,
+        watched_fields: List[str],
+        strict: bool,
+    ) -> None:
+        """Check watched field names against a device's field schema.
+
+        ``strict=True`` raises ``ValueError`` (registration time, device
+        already exists); ``strict=False`` logs an error (deferred validation
+        on ``device_added``, where raising would break device creation).
+        """
+        known = device.Kamio_FIELDS
+        problems = []
+        for field_name in watched_fields:
+            field_obj = known.get(field_name)
+            if field_obj is None:
+                problems.append(f"unknown field {field_name!r}")
+            elif field_obj.kind not in ("state", "telemetry"):
+                problems.append(
+                    f"field {field_name!r} has kind {field_obj.kind!r} "
+                    "(only state/telemetry fields trigger rules)"
+                )
+        if not problems:
+            return
+        message = (
+            f"add_rule: rule '{rule_name}' watches {problems} on device "
+            f"'{device_id}' ({type(device).__name__}). "
+            f"Known fields: {sorted(known)}"
+        )
+        if strict:
+            raise ValueError(message)
+        logger.error(message)
+
+    def validate_watch_for_device(self: Any, device_id: str) -> None:
+        """Validate watch rules referencing ``device_id`` after it is added.
+
+        Called by ``create_device`` so rules registered before their devices
+        still get their field names checked — a typo surfaces as an error
+        log instead of a silently dead rule.
+        """
+        for rule_obj in self.rules.rules:
+            if rule_obj.watch is None or device_id not in rule_obj.watch:
+                continue
+            device = self.registry.get_instance(device_id)
+            if device is None:
+                continue
+            self._check_watch_fields(
+                getattr(rule_obj.func, "__name__", str(rule_obj.func)),
+                device_id,
+                device,
+                rule_obj.watch[device_id],
+                strict=False,
+            )
 
     async def remove_rule(self: Any, func: Callable) -> None:
         """Remove a registered rule by its function reference.

@@ -37,6 +37,7 @@ class PluginContext:
         self._events: List[tuple] = []
         self._hooks: List[tuple] = []
         self._rules: List[Callable] = []
+        self._device_classes: List[type] = []
         self._tasks: Set[asyncio.Task] = set()
         self._logger = logging.getLogger(f"Kamio.plugin.{plugin_name}")
 
@@ -82,6 +83,29 @@ class PluginContext:
         # can be removed cleanly when the plugin is unloaded.
         self._rules.append(registered)
         return registered
+
+    def register_device_class(self, device_class: type) -> type:
+        """Register a :class:`Device` subclass provided by this plugin.
+
+        The class (and the device-level rules ``app.register`` attaches to
+        it) is removed again when the plugin is unloaded, so a plugin can
+        ship its own device types without polluting the registry forever.
+
+        Args:
+            device_class: A ``Device`` subclass.
+
+        Returns:
+            The same class, for convenience.
+        """
+        from kamio.device import Device
+
+        if not (isinstance(device_class, type) and issubclass(device_class, Device)):
+            raise TypeError(
+                f"register_device_class: expected a Device subclass, got {device_class!r}"
+            )
+        self.app.register(device_class)
+        self._device_classes.append(device_class)
+        return device_class
 
     def create_task(self, coro, name: Optional[str] = None) -> asyncio.Task:
         """Schedule a background task and keep a reference for cleanup."""
@@ -139,6 +163,8 @@ class PluginLoader:
         # Tracks plugins currently being loaded (for cycle detection across
         # recursive load_plugin calls).
         self._loading: set[str] = set()
+        # Optional name → Plugin class registry populated via register_class().
+        self._class_registry: Dict[str, Type[Plugin]] = {}
 
     # ------------------------------------------------------------------
     # Public API
@@ -223,11 +249,26 @@ class PluginLoader:
             self.app.event_bus.unsubscribe(event_type, callback)
         for hook_type, hook in context.registrations.get("hooks", []):
             self.app.hooks.unregister(hook_type, hook)
-        for rule_func in list(getattr(context, "_rules", [])):
+        for rule_func in list(context._rules):
             try:
                 await self.app.remove_rule(rule_func)
             except Exception as e:
                 logger.warning(f"Failed to remove plugin rule: {e}")
+        # Device classes registered via ctx.register_device_class(): drop
+        # their class-level rules first, then the class itself — but only
+        # while the registry still holds this exact class object.
+        for device_class in list(context._device_classes):
+            try:
+                type_name = device_class.device_type()
+                for rule_obj in list(self.app.rules.rules):
+                    if rule_obj.device_class is device_class:
+                        # Go through app.remove_rule so hooks/audit/event
+                        # parity matches ctx.add_rule registrations.
+                        await self.app.remove_rule(rule_obj.func)
+                if self.app.registry.get_class(type_name) is device_class:
+                    self.app.registry.unregister_class(type_name)
+            except Exception as e:
+                logger.warning(f"Failed to unregister plugin device class: {e}")
 
     async def unload_plugin(self, plugin_name: str) -> None:
         """
@@ -393,25 +434,69 @@ class PluginLoader:
         ``app.plugin_loader.register_class(name, cls)``. Subclasses may override
         this to provide custom resolution.
         """
-        registry = getattr(self, "_class_registry", {})
-        return registry.get(name)
+        return self._class_registry.get(name)
 
     def register_class(self, name: str, plugin_class: Type[Plugin]) -> None:
         """Register a Plugin subclass so dependencies can be auto-loaded by name."""
-        if not hasattr(self, "_class_registry"):
-            self._class_registry: Dict[str, Type[Plugin]] = {}
         self._class_registry[name] = plugin_class
 
     @staticmethod
-    def _find_plugin_class(module) -> Optional[Type[Plugin]]:
-        """Return the first concrete Plugin subclass found in a module."""
-        for attr_name in dir(module):
-            attr = getattr(module, attr_name)
-            if (
-                isinstance(attr, type)
-                and issubclass(attr, Plugin)
-                and attr is not Plugin
-                and not getattr(attr, "__abstractmethods__", None)
-            ):
+    def _is_plugin_class(attr: Any) -> bool:
+        """Return True for a concrete Plugin subclass."""
+        return (
+            isinstance(attr, type)
+            and issubclass(attr, Plugin)
+            and attr is not Plugin
+            and not getattr(attr, "__abstractmethods__", None)
+        )
+
+    @staticmethod
+    def _plugin_candidates(module, names) -> List[Type[Plugin]]:
+        """Collect concrete Plugin subclasses among ``names`` (deduped, sorted)."""
+        seen: List[Type[Plugin]] = []
+        for name in names:
+            attr = getattr(module, name, None)
+            if PluginLoader._is_plugin_class(attr) and attr not in seen:
+                seen.append(attr)
+        seen.sort(key=lambda c: c.__name__)
+        return seen
+
+    @classmethod
+    def _find_plugin_class(cls, module) -> Optional[Type[Plugin]]:
+        """Pick the plugin class a module provides.
+
+        Priority order:
+        1. An explicit ``PLUGIN_CLASS`` / ``plugin_class`` / ``PLUGIN``
+           attribute pointing at a Plugin subclass.
+        2. Exactly one Plugin subclass listed in the module's ``__all__``.
+        3. Exactly one Plugin subclass defined in the module.
+        4. Several candidates → alphabetically first, with a warning.
+        """
+        for attr_name in ("PLUGIN_CLASS", "plugin_class", "PLUGIN"):
+            attr = getattr(module, attr_name, None)
+            if cls._is_plugin_class(attr):
                 return attr
-        return None
+
+        all_names = getattr(module, "__all__", None)
+        if all_names:
+            candidates = cls._plugin_candidates(module, all_names)
+            if len(candidates) == 1:
+                return candidates[0]
+            if candidates:
+                logger.warning(
+                    f"Module '{getattr(module, '__name__', module)}' lists "
+                    f"{len(candidates)} plugin classes in __all__; "
+                    f"using '{candidates[0].__name__}'. Set PLUGIN_CLASS to be explicit."
+                )
+                return candidates[0]
+
+        candidates = cls._plugin_candidates(module, dir(module))
+        if not candidates:
+            return None
+        if len(candidates) > 1:
+            logger.warning(
+                f"Module '{getattr(module, '__name__', module)}' defines "
+                f"{len(candidates)} plugin classes; using '{candidates[0].__name__}'. "
+                "Set PLUGIN_CLASS or __all__ to be explicit."
+            )
+        return candidates[0]

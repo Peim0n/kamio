@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import logging
 import threading
 from typing import TYPE_CHECKING, Dict, Optional, Type
 
 if TYPE_CHECKING:
     from kamio.device import Device
+
+logger = logging.getLogger("Kamio.registry")
 
 
 class DeviceRegistry:
@@ -26,10 +29,35 @@ class DeviceRegistry:
         self._instances: Dict[str, Device] = {}
         self._lock = threading.RLock()
 
-    def register_class(self, cls: Type[Device]) -> None:
-        """Register a Device subclass under its ``device_type()`` name."""
+    def register_class(self, cls: Type[Device], *, from_reload: bool = False) -> None:
+        """Register a Device subclass under its ``device_type()`` name.
+
+        ``device_type()`` is the lowercased class name, so two classes with
+        the same name in different modules collide.  A re-registration is
+        allowed (hot reload relies on it) but logged so the collision is
+        visible instead of silently shadowing the previous class.
+
+        Args:
+            cls: The :class:`Device` subclass to register.
+            from_reload: True when called by the hot-reload machinery —
+                re-registering a freshly re-executed class is the *normal*
+                path there, so the collision warning is downgraded to
+                debug.  A genuinely different class registering under the
+                same type name still warns.
+        """
         with self._lock:
-            self._classes[cls.device_type()] = cls
+            name = cls.device_type()
+            existing = self._classes.get(name)
+            if existing is not None and existing is not cls:
+                log = logger.debug if from_reload else logger.warning
+                log(
+                    "Device type %r re-registered: %s -> %s "
+                    "(same class name; device_type() is cls.__name__.lower())",
+                    name,
+                    existing.__name__,
+                    cls.__name__,
+                )
+            self._classes[name] = cls
 
     def unregister_class(self, device_type: str) -> Optional[Type[Device]]:
         """Remove and return the registered class for ``device_type`` (if any)."""

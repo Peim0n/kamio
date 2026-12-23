@@ -235,6 +235,22 @@ class DeviceMeta(type):
         cls.Kamio_EVENTS = _merge_from_bases(bases, "Kamio_EVENTS", raw_events)
         cls.Kamio_RULES = _merge_from_bases(bases, "Kamio_RULES", raw_rules)
 
+        # Field defaults bypass runtime validation (_apply_defaults /
+        # _get_field_value never call Field.validate) — a default that
+        # violates min/max/choices would be silently accepted.  Check the
+        # *newly declared* fields here so the mistake is visible at class
+        # definition time instead of at first write.
+        for field_name, declared in fields.items():
+            if declared.default is None:
+                continue
+            try:
+                declared.validate(declared.default)
+            except Exception as e:
+                logger.warning(
+                    f"Device {name!r}: default of field '{field_name}' "
+                    f"fails validation: {e}"
+                )
+
         # Reset schema cache
         cls._cached_schema = None
 

@@ -261,9 +261,10 @@ async def execute(command_name, params)              # execute a command
 async def read(field_name, params=None)              # read a value
 ```
 
-If a device has a `driver`, `handle_command` and `handle_state` first try to execute through it.
+If a device has a `driver`, commands and state writes are tried through it — but only after the app's policy layer (`denied_commands`, `dry_run`) has passed; `set_<field>` state writes count as commands for policy purposes. `handle_command` dispatch order is fixed: **policy → `set_<field>` → driver → `@command` method**. State fields may carry `driver_params={...}` metadata that is merged into the `driver.execute("set_<field>", params)` call (e.g. a GPIO `pin`).
 A driver is a pure transport: it owns a fixed set of transport commands (`COMMANDS`, `fnmatch` patterns) and does the framing, sending, reading and splitting of replies itself. What to send (`"PWR ON"`, a register address) is device semantics and lives in the device's `@command` methods, which call the driver's transport commands.
 `NotImplementedError` in `execute` — fallback to the device `@command` method (or, for `set_<field>`, the in-memory state update). Any other exception means the driver owns the command and it failed: `handle_command` re-raises it, `handle_state` skips the field.
+Every driver returns `DriverResult` — a `dict` subclass with `.ok` / `.value` / `.error` accessors.
 
 The contract is enforced by `BaseDriver` itself: every subclass `execute` is wrapped so that a command rejected by `supports_command()` raises `NotImplementedError` before the subclass body runs.
 
@@ -305,5 +306,5 @@ Missing addressing params in `read()` raise `NotImplementedError` too, so a bare
 - **PluginLoader** — circular dependency detection fixed: instance-level `_loading` set replaces the local `_visiting`, which was reset on recursive `load_plugin` calls.
 
 ### Test Coverage
-- 845 unit tests cover all public components: drivers (GPIO, Serial, Modbus, Telnet, UDP, Mock, HTTP), core (envelope, state, correlation, mqtt_nodes, handlers, hot_reload, mqtt_connection), plugin loader (edge cases, circular deps, missing deps, unload cleanup), lifecycle (start/stop/run), device (handle_state/command/config/event), custom nodes, rules engine, config gotchas, architecture coverage.
+- 867 unit tests cover all public components: drivers (GPIO, Serial, Modbus, Telnet, UDP, Mock, HTTP), core (envelope, state, correlation, mqtt_nodes, handlers, hot_reload, mqtt_connection), plugin loader (edge cases, circular deps, missing deps, unload cleanup), lifecycle (start/stop/run), device (handle_state/command/config/event), custom nodes, rules engine, config gotchas, architecture coverage.
 - CI gate: `--cov-fail-under=90`, current coverage 96%.

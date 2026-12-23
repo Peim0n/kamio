@@ -32,6 +32,7 @@ from kamio.core.hot_reload import HotReloadManager
 from kamio.core.mqtt_connection import MqttConnection
 from kamio.device import Device
 from kamio.discovery import HADiscovery
+from kamio.drivers.base import BaseDriver
 from kamio.plugins.loader import PluginLoader
 
 logger = logging.getLogger("Kamio.app")
@@ -94,7 +95,7 @@ class KamioApp(
         log_level: Optional[int] = None,
         config_path: Optional[str] = None,
         shutdown_timeout: float = 5.0,
-        allowed_drivers: Optional[List[str]] = None,
+        allowed_drivers: Optional[List[Union[str, type]]] = None,
         denied_commands: Optional[List[str]] = None,
         max_devices: int = 0,
         dry_run: bool = False,
@@ -127,6 +128,16 @@ class KamioApp(
         self._keepalive = keepalive
         self.shutdown_timeout = shutdown_timeout
         # Guardrails: driver/command allow-deny lists, device cap, dry-run.
+        if allowed_drivers is not None:
+            for entry in allowed_drivers:
+                if isinstance(entry, str):
+                    continue
+                if isinstance(entry, type) and issubclass(entry, BaseDriver):
+                    continue
+                raise TypeError(
+                    "allowed_drivers entries must be driver class-name strings "
+                    f"or BaseDriver subclasses, got {entry!r}"
+                )
         self._allowed_drivers = allowed_drivers
         self._denied_commands = denied_commands or []
         self._max_devices = max_devices
@@ -158,6 +169,14 @@ class KamioApp(
                     f"KamioApp() got unexpected keyword argument(s): {sorted(kwargs)!r}. "
                     f"These are only forwarded to MqttConnection when 'mqtt_broker' is a URI."
                 )
+            if not hasattr(self.mqtt_client, "kamio_wait_for_suback"):
+                logger.warning(
+                    "Custom gmqtt.Client lacks Kamio ACK adapters "
+                    "(kamio_wait_for_suback / kamio_wait_for_unsuback); "
+                    "SUBACK/UNSUBACK awaiting is disabled and subscriptions are "
+                    "fire-and-forget. Wrap the client in MqttConnection or "
+                    "attach the adapters manually."
+                )
         else:
             transport = kwargs.pop("transport", "tcp")
             reconnect_min_delay = kwargs.pop("reconnect_min_delay", 1.0)
@@ -184,6 +203,9 @@ class KamioApp(
         if self._mqtt_conn is not None:
             server_id = self._mqtt_conn.client_id
         else:
+            # gmqtt exposes the client id only as the private `_client_id`
+            # attribute; there is no public accessor.  Used solely to derive
+            # the server node's device id — empty string means "no id".
             raw_id = getattr(self.mqtt_client, "_client_id", "") or ""
             server_id = raw_id.decode() if isinstance(raw_id, (bytes, bytearray)) else raw_id
         self.server_node = ServerNode(
@@ -193,24 +215,54 @@ class KamioApp(
             device_id=server_id or None,
         )
 
-        self.mqtt_client.on_message = self._on_mqtt_message
-        self.mqtt_client.on_connect = self._on_mqtt_connect
-        self.mqtt_client.on_disconnect = self._on_mqtt_disconnect
-
-        # The app owns the shared broadcast subscription for this client:
-        # nodes skip Kamio/v1/all/# and only manage their own topics, so
-        # stopping one node cannot unsubscribe broadcasts for the others.
-        self.mqtt_client._kamio_broadcast_owned = True  # type: ignore[attr-defined]
-
+        # Initialize before _install_mqtt_callbacks(): a callback that fires
+        # in the window between install and these assignments would hit
+        # self._mqtt_bg_tasks / self._is_running and raise AttributeError.
         self._device_nodes: Dict[str, DeviceNode] = {}
         self._device_nodes_lock = threading.RLock()
         self._is_running = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._bg_tasks: set = set()
+        self._mqtt_bg_tasks: set = set()
+
+        # Chain onto any callbacks the caller already attached to a
+        # user-supplied gmqtt.Client instead of silently overwriting them.
+        self._install_mqtt_callbacks()
+
+        # The app owns the shared broadcast subscription for this client:
+        # nodes skip Kamio/v1/all/# and only manage their own topics, so
+        # stopping one node cannot unsubscribe broadcasts for the others.
+        self.mqtt_client.kamio_broadcast_owned = True  # type: ignore[attr-defined]
 
     @property
     def logger(self) -> logging.Logger:
         """Returns the application logger."""
         return logger
+
+    @property
+    def loop(self) -> Optional[asyncio.AbstractEventLoop]:
+        """The app's running event loop, or ``None`` before :meth:`start`."""
+        return self._loop
+
+    @property
+    def allowed_drivers(self) -> Optional[List[Union[str, type]]]:
+        """Driver allow-list: class-name strings or exact ``BaseDriver`` subclasses."""
+        return self._allowed_drivers
+
+    @property
+    def denied_commands(self) -> List[str]:
+        """Command names rejected by policy before reaching driver or device."""
+        return list(self._denied_commands)
+
+    @property
+    def max_devices(self) -> int:
+        """Maximum registered device instances (0 = unlimited)."""
+        return self._max_devices
+
+    @property
+    def ha_discovery_enabled(self) -> bool:
+        """Whether Home Assistant discovery announcements are active."""
+        return self._ha_discovery_enabled
 
     def enable_ha_discovery(self, prefix: str = "homeassistant") -> None:
         """Enable Home Assistant MQTT Discovery announcements for new devices.
@@ -224,12 +276,27 @@ class KamioApp(
         logger.info(f"Home Assistant discovery enabled with prefix '{prefix}'")
 
         # Announce all existing devices that have a running node.
-        for device_id, device in self._device_nodes.items():
+        for device_id, device in list(self._device_nodes.items()):
             instance = self.registry.get_instance(device_id)
             if instance is None:
                 continue
             # Schedule the announcement on the event loop if running.
             self._schedule_when_running(self.ha_discovery.announce(instance))
+
+    async def _announce_all_devices_to_ha(self) -> None:
+        """Announce every registered device instance to Home Assistant.
+
+        Idempotent (discovery configs are published retained), so it is safe
+        to run on every MQTT connect: it covers devices created before the
+        broker was reachable and announces lost while disconnected.
+        """
+        if not self.ha_discovery_enabled or self.ha_discovery is None:
+            return
+        for device_id, device in list(self.registry.instances.items()):
+            try:
+                await self.ha_discovery.announce(device)
+            except Exception as e:
+                logger.warning(f"Failed to announce device '{device_id}' to HA: {e}")
 
     def disable_ha_discovery(self) -> None:
         """Disable Home Assistant MQTT Discovery announcements."""

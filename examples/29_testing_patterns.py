@@ -263,11 +263,12 @@ async def test_rules():
         description="Test rule",
     )
 
-    # Создаём mock RuleEvent
+    # Создаём mock RuleEvent — data вложен по device_id, плоский доступ
+    # через event.changes / event.get("power")
     event = RuleEvent(
         device_id="light_1",
         kind="state_change",
-        data={"power": True, "old_value": False, "new_value": True},
+        data={"light_1": {"power": True, "old_value": False, "new_value": True}},
     )
 
     # Вызываем правило напрямую
@@ -386,9 +387,10 @@ async def test_event_bus():
     # Публикация
     await bus.publish("test_event", {"key": "value"})
     assert len(received) == 1
-    assert received[0].get("key") == "value"
-    # timestamp добавляется автоматически
-    assert "timestamp" in received[0]
+    # Подписчик получает конверт {"type", "ts", "data"} — payload в ["data"]
+    assert received[0]["data"].get("key") == "value"
+    # ts добавляется автоматически на каждую публикацию
+    assert "ts" in received[0]
     logger.info(f"  ✓ Событие получено: {received[0]}")
 
     # Приоритеты
@@ -602,11 +604,13 @@ def test_kwargs():
         f"  ✓ kwargs применены: power={light.power.get()}, brightness={light.brightness.get()}, mode={light.mode.get()}, location={light.location}"
     )
 
-    # kwargs bypass validation (известный подводный камень!)
-    # Можно установить невалидное значение через kwargs
-    bad_light = TestLight(brightness=999)  # > max=255
-    assert bad_light.brightness.get() == 999  # валидация НЕ применялась!
-    logger.info("  ⚠️  Подводный камень: kwargs bypass валидацию (brightness=999 принято)")
+    # kwargs валидируются (раньше обходили валидацию — подводный камень закрыт)
+    try:
+        TestLight(brightness=999)  # > max=255
+        assert False, "ожидался ValueError"
+    except ValueError:
+        pass
+    logger.info("  ✓ kwargs валидируются: brightness=999 -> ValueError")
 
     # _apply_defaults тоже bypass валидацию
     light2 = TestLight()
@@ -644,8 +648,8 @@ def test_pytest_fixtures_pattern():
 
     # Паттерн: mock MQTT client
     mock_mqtt = MagicMock()
-    mock_mqtt._kamio_wait_for_suback = AsyncMock()
-    mock_mqtt._kamio_wait_for_unsuback = AsyncMock()
+    mock_mqtt.kamio_wait_for_suback = AsyncMock()
+    mock_mqtt.kamio_wait_for_unsuback = AsyncMock()
     mock_mqtt.subscribe = MagicMock(return_value=1)
     mock_mqtt.unsubscribe = MagicMock(return_value=2)
     mock_mqtt.publish = MagicMock()

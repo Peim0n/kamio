@@ -4,7 +4,7 @@ import asyncio
 import struct
 from typing import Any, Iterable, List, Optional
 
-from .base import BaseDriver
+from .base import BaseDriver, DriverResult
 
 # Modbus function codes
 _READ_COILS = 0x01
@@ -93,8 +93,10 @@ class ModbusTCPDriver(BaseDriver):
             try:
                 self._writer.close()
                 await self._writer.wait_closed()
-            except Exception:
-                pass
+            except Exception as e:
+                # Best-effort close — a half-broken socket commonly errors
+                # here, but the failure should still be traceable.
+                self.logger.debug(f"Modbus TCP writer close failed: {e}")
         self._writer = None
         self._reader = None
 
@@ -118,7 +120,7 @@ class ModbusTCPDriver(BaseDriver):
         count = int(params.get("count", 1))
 
         result = await self._read_type(command_type, address, count)
-        return {"status": "ok", "field": field_name, "address": address, "data": result}
+        return DriverResult(status="ok", field=field_name, address=address, data=result)
 
     async def execute(self, command_name: str, params: dict) -> Any:
         """
@@ -150,7 +152,7 @@ class ModbusTCPDriver(BaseDriver):
         else:  # pragma: no cover - unreachable, rejected by supports_command
             raise NotImplementedError(f"Unsupported Modbus command: {command_name}")
 
-        return {"status": "ok", "address": address, "value": value}
+        return DriverResult(status="ok", address=address, value=value)
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -250,6 +252,9 @@ class ModbusTCPDriver(BaseDriver):
                     # Connection-level errors → try to reconnect and retry.
                     if attempt < self.reconnect_attempts:
                         self.logger.warning(f"Modbus TCP exchange failed, reconnecting: {e}")
+                        # Exponential backoff between attempts — retrying
+                        # immediately can hammer a struggling device.
+                        await asyncio.sleep(min(0.05 * (2 ** attempt), 1.0))
                         try:
                             await self._reconnect()
                         except Exception as re_err:
@@ -258,7 +263,7 @@ class ModbusTCPDriver(BaseDriver):
                         continue
                     raise
             # Should be unreachable, but keep mypy happy.
-            raise RuntimeError("Modbus TCP exchange failed") from last_exc
+            raise RuntimeError("Modbus TCP exchange failed") from last_exc  # pragma: no cover
 
     async def _exchange_once(self, pdu: bytes) -> bytes:
         await self._ensure_connected()

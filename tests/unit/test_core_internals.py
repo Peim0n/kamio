@@ -381,7 +381,7 @@ class TestBaseNode:
     async def test_stop_unsubscribes(self, mock_mqtt):
         """stop() unsubscribes both node topics on an unowned client.
 
-        A standalone node's client is not marked ``_kamio_broadcast_owned``,
+        A standalone node's client is not marked ``kamio_broadcast_owned``,
         so the node itself owns (and therefore releases) the broadcast
         wildcard.  App-owned clients keep it — see
         ``test_remove_device_keeps_broadcast_for_others`` (SCAN-12).

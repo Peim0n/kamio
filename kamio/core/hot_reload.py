@@ -126,6 +126,10 @@ class HotReloadManager:
         self._pending_enable = False
         # Track fire-and-forget handler tasks so errors are not silently lost.
         self._handler_tasks: set = set()
+        # {abs_file_path: {device_type: class}} — which device classes each
+        # reloaded file contributed, so classes that disappear from the file
+        # can be unregistered on the next reload.
+        self._device_file_sources: Dict[str, Dict[str, type]] = {}
 
     # ------------------------------------------------------------------
     # Public API
@@ -240,7 +244,7 @@ class HotReloadManager:
 
     def _start_watchdog(self) -> None:
         """Start an OS-level file system observer via watchdog."""
-        if Observer is None:
+        if Observer is None:  # pragma: no cover - only reached when watchdog is absent
             return
         self._observer = Observer()
         self._observer_handler = _WatchdogHandler(self)
@@ -261,6 +265,13 @@ class HotReloadManager:
             return
         directory = entry.path if entry.is_dir else os.path.dirname(entry.path)
         if directory in self._watched_dirs:
+            return
+        if not os.path.isdir(directory):
+            # watchdog cannot observe a nonexistent directory — warn and
+            # skip instead of crashing start()/enable() (watching a dir
+            # that is created later is a legitimate pattern; the polling
+            # fallback tolerates this natively).
+            logger.warning(f"hot-reload: watched directory does not exist yet: {directory}")
             return
         self._observer.schedule(self._observer_handler, directory, recursive=False)
         self._watched_dirs.add(directory)
@@ -332,8 +343,12 @@ class HotReloadManager:
         The ``_pending`` entry is removed inside ``_fire`` only if it still
         points at the same handle, so a cancelled-then-rescheduled cycle cannot
         raise ``KeyError`` if the old callback fires between cancel and re-add.
+
+        The debounce key is ``(file_path, handler)`` — not just the path — so
+        two different handlers watching the same file (e.g. rules + devices)
+        each get their own debounce window instead of cancelling each other.
         """
-        key = file_path
+        key = (file_path, handler)
         existing = self._pending.get(key)
         if existing is not None:
             existing.cancel()
@@ -383,10 +398,15 @@ async def reload_rules_from_file(file_path: str, app: "KamioApp") -> bool:
     Reload rules from a Python module file.
 
     Strategy:
-    1. Import / reimport the module.
-    2. Find all functions decorated with _is_rule marker OR registered via @app.rule.
-    3. Replace matching rules in RuleEngine (same function name = update).
-    4. Rollback to original rules on any error.
+    1. Re-execute the module.  ``@app.rule`` decorators and top-level
+       ``app.add_rule`` calls re-register themselves as a side effect;
+       functions carrying ``_Kamio_rule_kwargs`` that were *not*
+       auto-registered get an explicit :class:`Rule` built from their
+       stored kwargs.
+    2. Drop stale versions: every rule whose function object is not the
+       current definition in the module (same name, different object) is
+       removed, so redefined rules are replaced rather than duplicated.
+    3. Rollback to original rules on any error.
 
     Returns True on success, False on error.
     """
@@ -397,34 +417,59 @@ async def reload_rules_from_file(file_path: str, app: "KamioApp") -> bool:
     try:
         module = _load_module_from_file(file_path)
         new_funcs = _find_rule_funcs(module)
+        abs_path = os.path.abspath(file_path)
 
-        if not new_funcs:
-            logger.debug(f"[hot-reload] No rule functions found in {file_path}")
-            return True
-
-        old_by_name: Dict[str, Rule] = {r.func.__name__: r for r in app.rules.rules}
-        replaced = 0
+        # Marker-carrying functions that the module exec did not register
+        # themselves get an explicit Rule from their stored kwargs.
         for func, rule_kwargs in new_funcs:
-            name = func.__name__
-            if name in old_by_name:
-                old_rule = old_by_name[name]
-                app.rules.remove_rule(old_rule)
-                # The @app.rule decorator stores the device class under the
-                # "device" key while Rule.__init__ expects "device_class" —
-                # normalise so either spelling works.
-                kwargs = dict(rule_kwargs)
-                if "device" in kwargs:
-                    kwargs.setdefault("device_class", kwargs.pop("device"))
-                new_rule = Rule(func, **kwargs)
-                app.rules.add_rule(new_rule)
-                replaced += 1
-                logger.info(f"[hot-reload] Updated rule: {name}")
+            if any(r.func is func for r in app.rules.rules):
+                continue
+            # The @app.rule decorator stores the device class under the
+            # "device" key while Rule.__init__ expects "device_class" —
+            # normalise so either spelling works.
+            kwargs = dict(rule_kwargs)
+            device_cls = kwargs.pop("device", None)
+            if device_cls is not None:
+                kwargs.setdefault("device_class", device_cls)
+            app.rules.add_rule(Rule(func, **kwargs))
 
+        # Re-executing the module creates new function objects; a rule is
+        # stale when the module defines a same-named function that is a
+        # *different* object (i.e. the rule still points at the old
+        # definition).  Two scopes are checked:
+        # - rules whose function lives in this file (covers @app.rule /
+        #   app.add_rule side-effect registrations, which carry no marker);
+        # - rules whose name matches a marker-carrying rule func (the
+        #   historical "same name = update" contract, regardless of where
+        #   the previous version was defined).
+        # Rules for functions that vanished entirely are left alone — there
+        # is no way to distinguish "deleted" from "rebound elsewhere" without
+        # a per-file registry.
+        module_funcs = _module_rule_funcs(module, abs_path)
+        rule_names = {getattr(func, "__name__", "") for func, _ in new_funcs}
+        replaced = 0
+        for rule_obj in list(app.rules.rules):
+            name = getattr(rule_obj.func, "__name__", "")
+            in_file = _func_code_file(rule_obj.func) == abs_path
+            if not in_file and name not in rule_names:
+                continue
+            candidates = module_funcs.get(name, [])
+            if candidates and all(f is not rule_obj.func for f in candidates):
+                app.rules.remove_rule(rule_obj)
+                replaced += 1
+                logger.info(f"[hot-reload] Removed stale rule: {name}")
+
+        added = sum(
+            1
+            for r in app.rules.rules
+            if r not in old_rules and _func_code_file(r.func) == abs_path
+        )
         await app.event_bus.publish(
             "hot_reload_rules",
             {
                 "file_path": file_path,
                 "replaced": replaced,
+                "added": added,
             },
         )
         return True
@@ -458,6 +503,8 @@ async def reload_devices_from_file(file_path: str, app: "KamioApp") -> bool:
     # full rule list (device-level rules are added via app.register()).
     old_classes = dict(app.registry.classes)
     old_rules = list(app.rules.rules)
+    abs_path = os.path.abspath(file_path)
+    found_types: Dict[str, type] = {}
 
     try:
         module = _load_module_from_file(file_path)
@@ -476,11 +523,43 @@ async def reload_devices_from_file(file_path: str, app: "KamioApp") -> bool:
                         if rule.device_class is old_cls:
                             app.rules.remove_rule(rule)
                 # Use app.register() so device-level rules are re-registered.
-                app.registry.register_class(attr)
+                # from_reload marks this as the normal reload path so the
+                # registry does not warn about a same-name class swap.
+                app.registry.register_class(attr, from_reload=True)
                 if hasattr(attr, "Kamio_RULES") and attr.Kamio_RULES:
                     app.register(attr)
+                # Record only after registration succeeded — a failed
+                # register must not mark the type as provided by this file.
+                found_types[type_name] = attr
                 found += 1
                 logger.info(f"[hot-reload] Updated device class: {type_name}")
+
+        # Unregister device types this file used to provide but no longer
+        # does — otherwise stale classes (and their rules) live forever.
+        # Running instances keep their old class until restart.  A type is
+        # only removed while the registry still holds the exact class object
+        # this file registered — if another file re-registered the same type
+        # name meanwhile, that class is left alone.
+        prev_types = app.hot_reload._device_file_sources.get(abs_path, {})
+        for removed_type, prev_cls in sorted(prev_types.items()):
+            if removed_type in found_types:
+                continue
+            if app.registry.get_class(removed_type) is not prev_cls:
+                continue
+            removed_cls = app.registry.unregister_class(removed_type)
+            if removed_cls is None:  # pragma: no cover - get_class() check above guarantees presence
+                continue
+            for rule in list(app.rules.rules):
+                rule_cls = rule.device_class
+                rule_type = (
+                    rule_cls.device_type()
+                    if isinstance(rule_cls, type) and hasattr(rule_cls, "device_type")
+                    else None
+                )
+                if rule_type == removed_type or rule_cls is removed_cls:
+                    app.rules.remove_rule(rule)
+            logger.info(f"[hot-reload] Removed device class no longer in file: {removed_type}")
+        app.hot_reload._device_file_sources[abs_path] = dict(found_types)
 
         await app.event_bus.publish(
             "hot_reload_devices",
@@ -501,7 +580,7 @@ async def reload_devices_from_file(file_path: str, app: "KamioApp") -> bool:
             # that did not exist before the reload.
             new_type_names = set(app.registry.classes) - set(old_classes)
             for cls in old_classes.values():
-                app.registry.register_class(cls)
+                app.registry.register_class(cls, from_reload=True)
             for extra in new_type_names:
                 app.registry.unregister_class(extra)
             await _restore_rules(app, old_rules)
@@ -591,6 +670,30 @@ def _load_module_from_file(file_path: str):
             break
 
     if existing is not None:
+        # Re-execute into a *fresh* module object first: importlib.reload()
+        # mutates the old module's __dict__ in place, so classes deleted
+        # from the file would survive in dir(module) and the stale-class
+        # cleanup in reload_devices_from_file() could never see them gone.
+        # (reload() also re-discovers via sys.meta_path, which fails for
+        # files outside sys.path — the stored spec avoids both problems.)
+        existing_spec = getattr(existing, "__spec__", None)
+        if existing_spec is not None and existing_spec.loader is not None:
+            fresh = importlib.util.module_from_spec(existing_spec)
+            existing_spec.loader.exec_module(fresh)
+            # Sync the fresh namespace into the existing module object:
+            # reload() identity semantics are preserved (mod2 is mod1)
+            # while names removed from the file are really deleted.
+            preserved = {
+                "__name__", "__file__", "__spec__", "__loader__",
+                "__package__", "__builtins__",
+            }
+            for key in list(existing.__dict__):
+                if key not in fresh.__dict__ and key not in preserved:
+                    del existing.__dict__[key]
+            for key, val in fresh.__dict__.items():
+                if key not in preserved:
+                    existing.__dict__[key] = val
+            return existing
         return importlib.reload(existing)
 
     spec = importlib.util.spec_from_file_location(module_name, abs_path)
@@ -610,6 +713,39 @@ def _find_rule_funcs(module) -> List[Tuple[Callable, Dict[str, Any]]]:
         if callable(func) and getattr(func, "_Kamio_rule_kwargs", None) is not None:
             results.append((func, func._Kamio_rule_kwargs))
     return results
+
+
+def _func_code_file(func: Callable) -> Optional[str]:
+    """Absolute path of the file a callable was defined in, or None."""
+    code = getattr(func, "__code__", None)
+    if code is None:
+        return None
+    return os.path.abspath(code.co_filename)
+
+
+def _module_rule_funcs(module, abs_path: str) -> Dict[str, List[Callable]]:
+    """Callables defined in ``module`` whose code lives in ``abs_path``.
+
+    Collects module-level functions *and* functions inside classes defined
+    in the module (device-level ``@rule`` methods live on classes, not at
+    module top level).  Keyed by ``__name__`` for stale-version detection.
+    """
+    funcs: Dict[str, List[Callable]] = {}
+
+    def _add(obj: Any) -> None:
+        target = getattr(obj, "__func__", obj)
+        code = getattr(target, "__code__", None)
+        if code is not None and os.path.abspath(code.co_filename) == abs_path:
+            funcs.setdefault(getattr(target, "__name__", "?"), []).append(target)
+
+    for attr_name in dir(module):
+        attr = getattr(module, attr_name)
+        if callable(attr):
+            _add(attr)
+        if isinstance(attr, type):
+            for member in vars(attr).values():
+                _add(member)
+    return funcs
 
 
 def _load_config_file(file_path: str) -> Dict[str, Any]:

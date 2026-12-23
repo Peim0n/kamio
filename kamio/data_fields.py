@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import difflib
 import logging
 from dataclasses import dataclass, field
 from typing import Any, FrozenSet, Iterable, Literal, Optional, Protocol, overload
+
+from kamio.errors import ValidationError
 
 _logger = logging.getLogger("Kamio.fields")
 
@@ -49,6 +52,113 @@ class Field:
     required: bool = False
 
     metadata: dict[str, Any] = field(default_factory=dict)
+
+    def validate(self, value: Any) -> Any:
+        """Validate ``value`` against this field's constraints.
+
+        Applies choices → type coercion → min/max in that order and returns
+        the (possibly coerced) value.  This is the single implementation used
+        by :meth:`Device.handle_state`, ``handle_config``, constructor kwargs
+        and the class-definition default check — the rules below are exactly
+        the runtime contract:
+
+        - ``choices`` membership is checked before coercion.
+        - ``bool`` fields accept only real ``bool`` values; ``bool`` values
+          are never coerced into non-bool fields (``bool("x")`` is a classic
+          silent-True trap, and ``bool`` is a subclass of ``int``).
+        - Other concrete ``python_type`` values coerce where possible
+          (``"42"`` → ``42`` for an ``int`` field) and reject the rest.
+        - ``min``/``max`` compare numerically, coercing ``int``/``float``/
+          numeric strings; un-coercible values skip the range check.
+
+        Raises:
+            ValidationError: if the value fails any declared constraint.
+        """
+        if self.choices and value not in self.choices:
+            raise ValidationError(
+                f"Invalid value for {self.name}: {value}. Must be one of {self.choices}",
+                field=self.name,
+                value=value,
+            )
+
+        python_type = self.python_type
+        if isinstance(python_type, type):
+            if python_type is bool:
+                if not isinstance(value, bool):
+                    raise ValidationError(
+                        f"Invalid type for {self.name}: expected bool, got {value!r}",
+                        field=self.name,
+                        value=value,
+                    )
+            elif value is not None:
+                if isinstance(value, bool):
+                    raise ValidationError(
+                        f"Invalid type for {self.name}: expected "
+                        f"{python_type.__name__}, got bool {value!r}",
+                        field=self.name,
+                        value=value,
+                    )
+                if not isinstance(value, python_type):
+                    try:
+                        value = python_type(value)
+                    except (TypeError, ValueError) as e:
+                        raise ValidationError(
+                            f"Invalid type for {self.name}: expected "
+                            f"{python_type.__name__}, got {value!r}",
+                            field=self.name,
+                            value=value,
+                        ) from e
+
+        numeric_value: Optional[float] = None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            numeric_value = float(value)
+        elif isinstance(value, str):
+            try:
+                numeric_value = float(value)
+            except ValueError:
+                pass
+
+        if self.min is not None and numeric_value is not None and numeric_value < self.min:
+            raise ValidationError(
+                f"Value for {self.name} is too low: {value} < {self.min}",
+                field=self.name,
+                value=value,
+            )
+        if self.max is not None and numeric_value is not None and numeric_value > self.max:
+            raise ValidationError(
+                f"Value for {self.name} is too high: {value} > {self.max}",
+                field=self.name,
+                value=value,
+            )
+        return value
+
+
+def _warn_suspicious_kwargs(helper: str, known: FrozenSet[str], metadata: dict) -> None:
+    """Warn about ``**metadata`` keys that look like misspelled parameters.
+
+    ``**metadata`` is a legitimate extension point (e.g. ``driver_params``,
+    ``min_frequency``), so unknown keys must not be rejected — but a key one
+    or two characters off a real parameter (``writablee``, ``defualt``) is
+    almost always a typo and currently lands in ``Field.metadata`` silently.
+    """
+    if not metadata:
+        return
+    for key in metadata:
+        close = difflib.get_close_matches(key, known, n=1, cutoff=0.8)
+        if close:
+            _logger.warning(
+                f"{helper}() got unexpected kwarg {key!r} — did you mean {close[0]!r}? "
+                f"The value was stored in Field.metadata."
+            )
+
+
+# Parameters accepted by at least one field helper — the typo candidates.
+_KNOWN_FIELD_KWARGS: FrozenSet[str] = frozenset(
+    {
+        "default", "writable", "description", "min", "max", "choices",
+        "required", "unit", "freq",
+    }
+)
 
 
 class _FieldOwner(Protocol):
@@ -98,11 +208,11 @@ class State(Field):
 
     @overload
     def __get__(self, device: None, owner: type | None = None) -> State:
-        raise NotImplementedError
+        raise NotImplementedError  # pragma: no cover - typing stub, never runs
 
     @overload
     def __get__(self, device: _FieldOwner, owner: type | None = None) -> StateHandle:
-        raise NotImplementedError
+        raise NotImplementedError  # pragma: no cover - typing stub, never runs
 
     def __get__(self, device: _FieldOwner | None, owner: type | None = None) -> State | StateHandle:
         return self if device is None else StateHandle(device, self.name)
@@ -124,11 +234,11 @@ class Telemetry(Field):
 
     @overload
     def __get__(self, device: None, owner: type | None = None) -> Telemetry:
-        raise NotImplementedError
+        raise NotImplementedError  # pragma: no cover - typing stub, never runs
 
     @overload
     def __get__(self, device: _FieldOwner, owner: type | None = None) -> TelemetryHandle:
-        raise NotImplementedError
+        raise NotImplementedError  # pragma: no cover - typing stub, never runs
 
     def __get__(
         self, device: _FieldOwner | None, owner: type | None = None
@@ -176,6 +286,7 @@ def telemetry(
     """
     if "freq" in metadata:
         raise TypeError("telemetry() no longer accepts freq; use await self.<field>.publish(value)")
+    _warn_suspicious_kwargs("telemetry", _KNOWN_FIELD_KWARGS, metadata)
     return Telemetry(
         default=default,
         writable=False,
@@ -223,6 +334,7 @@ def state(
             brightness: int  = state(default=100, min=0, max=255, writable=True)
             mode:       str  = state(default="auto", choices=("auto", "manual"))
     """
+    _warn_suspicious_kwargs("state", _KNOWN_FIELD_KWARGS, metadata)
     return State(
         default=default,
         writable=writable,
@@ -251,10 +363,11 @@ def event(description: str = "", **metadata: Any) -> Any:
         class DoorSensor(Device):
             door_opened: None = event(description="Fires when door opens")
     """
+    _warn_suspicious_kwargs("event", _KNOWN_FIELD_KWARGS, metadata)
     return Field(kind="event", description=description, metadata=metadata)
 
 
-def config(default: Any = None, **metadata: Any) -> Any:
+def config(default: Any = None, *, description: str = "", **metadata: Any) -> Any:
     """
     Declare a configuration field on a :class:`Device`.
 
@@ -263,8 +376,9 @@ def config(default: Any = None, **metadata: Any) -> Any:
     ``device.handle_config()`` and are always writable.
 
     Args:
-        default:    Default value on device creation.
-        **metadata: Extra key-value pairs stored in :attr:`Field.metadata`.
+        default:     Default value on device creation.
+        description: Human-readable field description.
+        **metadata:  Extra key-value pairs stored in :attr:`Field.metadata`.
 
     Example::
 
@@ -272,4 +386,8 @@ def config(default: Any = None, **metadata: Any) -> Any:
             setpoint: float = config(default=22.0)
             unit:     str   = config(default="C")
     """
-    return Field(kind="config", default=default, writable=True, metadata=metadata)
+    _warn_suspicious_kwargs("config", _KNOWN_FIELD_KWARGS, metadata)
+    return Field(
+        kind="config", default=default, writable=True,
+        description=description, metadata=metadata,
+    )

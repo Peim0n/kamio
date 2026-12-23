@@ -143,16 +143,17 @@ class LightController(Device):
         """Фильтр: только изменения поля presence на целевом датчике."""
         return data.get("device_id") == self.target_sensor_id.get() and data.get("field") == "presence"
 
-    async def _on_sensor_state_changed(self, data: Dict[str, Any]):
+    async def _on_sensor_state_changed(self, env: Dict[str, Any]):
         """Обработчик изменения состояния датчика присутствия.
 
         Вызывается через EventBus при изменении PresenceSensor.presence.
+        Получает конверт {"type", "ts", "data"} — payload в env["data"].
         """
         if not self.auto_mode.get():
             logger.info("  [Controller] Авто-режим выключен, пропускаем")
             return
 
-        presence = data.get("new_value", False)
+        presence = env["data"].get("new_value", False)
 
         if presence:
             # Движение обнаружено — включаем свет через send_command

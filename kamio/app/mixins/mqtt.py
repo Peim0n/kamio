@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import functools
+import inspect
 import logging
 from typing import Any, Dict, Optional
 
@@ -31,18 +33,110 @@ class MqttDispatchMixin:
         except RuntimeError:
             coro.close()
             return
-        tasks: Optional[set] = getattr(self, "_mqtt_bg_tasks", None)
-        if tasks is None:
-            tasks = set()
-            self._mqtt_bg_tasks: set = tasks
-        tasks.add(task)
+        if self._mqtt_bg_tasks is None:
+            self._mqtt_bg_tasks = set()
+        self._mqtt_bg_tasks.add(task)
 
         def _consume(done: asyncio.Task) -> None:
-            tasks.discard(done)
+            self._mqtt_bg_tasks.discard(done)
             if not done.cancelled() and (exc := done.exception()) is not None:
                 logger.error(f"MQTT background task failed: {exc}")
 
         task.add_done_callback(_consume)
+
+    def _install_mqtt_callbacks(self: Any) -> None:
+        """Install Kamio's gmqtt callbacks, chaining any user-provided ones.
+
+        A caller-supplied ``gmqtt.Client`` may already carry ``on_message`` /
+        ``on_connect`` / ``on_disconnect`` handlers.  They are preserved:
+        each MQTT event invokes the Kamio handler first, then the previous
+        callback.  Awaitable results of the previous callback are scheduled
+        on the app event loop.
+        """
+        for attr, handler in (
+            ("on_message", self._on_mqtt_message),
+            ("on_connect", self._on_mqtt_connect),
+            ("on_disconnect", self._on_mqtt_disconnect),
+        ):
+            prev = getattr(self.mqtt_client, attr, None)
+            # gmqtt wraps every assigned callback as partial(cb, client) —
+            # compare the *unwrapped* callable for the identity check.
+            inner = getattr(prev, "func", prev)
+            if prev is None or inner == handler:
+                setattr(self.mqtt_client, attr, handler)
+            elif getattr(inner, "_kamio_for", None) is self:
+                # Re-install by this app: rebuild on the *original* user
+                # callback so the Kamio handler is not duplicated.
+                orig = inner._kamio_prev
+                if orig is None:
+                    setattr(self.mqtt_client, attr, handler)
+                else:
+                    setattr(self.mqtt_client, attr, self._chain_mqtt_callback(attr, handler, orig))
+            else:
+                setattr(self.mqtt_client, attr, self._chain_mqtt_callback(attr, handler, prev))
+
+    def _chain_mqtt_callback(self: Any, attr: str, kamio_handler, prev):
+        """Build a gmqtt callback that runs ``kamio_handler`` then ``prev``.
+
+        gmqtt wraps every assigned callback as ``partial(cb, client)``, so
+        the value read back from ``client.on_*`` is already client-bound.
+        ``prev`` must therefore be invoked *without* the leading client
+        argument — passing it again would shift every parameter.
+        """
+
+        async def _await_prev_result(awaitable) -> None:
+            try:
+                await awaitable
+            except Exception:
+                logger.exception(f"Pre-existing gmqtt {attr} callback failed")
+
+        def _call_prev(*args, **kwargs):
+            if (
+                args
+                and isinstance(prev, functools.partial)
+                and prev.args
+                and prev.args[0] is args[0]
+            ):
+                # prev is gmqtt's partial(prev_cb, client): the client is
+                # already bound, so forward only the remaining arguments.
+                target = prev
+                if (
+                    isinstance(prev.func, functools.partial)
+                    and prev.func.args
+                    and prev.func.args[0] is args[0]
+                ):
+                    # The caller had already bound the client via their own
+                    # partial(cb, client) — gmqtt wrapped *that* in another
+                    # partial.  Call the inner one or the client is passed
+                    # twice and every parameter shifts.
+                    target = prev.func
+                return target(*args[1:], **kwargs)
+            return prev(*args, **kwargs)
+
+        def chained(*args, **kwargs):
+            try:
+                kamio_handler(*args, **kwargs)
+            except Exception:
+                logger.exception(f"Kamio gmqtt {attr} callback failed")
+            try:
+                result = _call_prev(*args, **kwargs)
+            except Exception:
+                logger.exception(f"Pre-existing gmqtt {attr} callback failed")
+                return
+            if inspect.isawaitable(result):
+                if self._loop is not None and self._loop.is_running():
+                    self._run_coro_threadsafe(_await_prev_result(result))
+                else:
+                    logger.warning(
+                        f"Async gmqtt {attr} callback result dropped: no running event loop"
+                    )
+
+        # Marked so a repeated _install_mqtt_callbacks() recognises our own
+        # wrapper and rebuilds on the original callback instead of stacking
+        # chained-on-chained (which would double-dispatch the handler).
+        chained._kamio_for = self
+        chained._kamio_prev = prev
+        return chained
 
     def _publish_event_threadsafe(self: Any, event_type: str, data: Dict[str, Any]) -> None:
         """Publish an event bus event from a non-asyncio (MQTT) thread if the loop is running."""
@@ -55,14 +149,12 @@ class MqttDispatchMixin:
         try:
             loop = asyncio.get_running_loop()
             task = loop.create_task(coro)
-            tasks: Optional[set] = getattr(self, "_bg_tasks", None)
-            if tasks is None:
-                tasks = set()
-                self._bg_tasks: set = tasks
-            tasks.add(task)
+            if self._bg_tasks is None:
+                self._bg_tasks = set()
+            self._bg_tasks.add(task)
 
             def _consume(done: asyncio.Task) -> None:
-                tasks.discard(done)
+                self._bg_tasks.discard(done)
                 if not done.cancelled() and (exc := done.exception()) is not None:
                     logger.error(f"Background task failed: {exc}")
 
@@ -99,6 +191,12 @@ class MqttDispatchMixin:
             # running yet — start() subscribes everything itself).
             if self._is_running:
                 self._resubscribe_all_nodes()
+            # Re-announce HA discovery on every (re)connect.  Discovery
+            # configs are retained, so this is idempotent; it covers devices
+            # created before the broker was reachable and announces that were
+            # lost while the connection was down.
+            if self.ha_discovery_enabled:
+                self._run_coro_threadsafe(self._announce_all_devices_to_ha())
             # Custom nodes manage their own subscriptions and hooks.
             self._run_coro_threadsafe(self.custom_nodes.on_connect())
         except Exception as e:
@@ -121,12 +219,12 @@ class MqttDispatchMixin:
         """Subscribe the shared broadcast wildcard once for the whole app.
 
         The app owns ``Kamio/v1/all/#`` on its MQTT client; device and
-        server nodes skip it (see ``_kamio_broadcast_owned``) so stopping a
+        server nodes skip it (see ``kamio_broadcast_owned``) so stopping a
         single node can never remove broadcasts for the others.  Called on
         start and after every reconnect.
         """
         mid = self.mqtt_client.subscribe(f"{mqtt_topics.BASE}/{BROADCAST_ID}/#", qos=1)
-        waiter = getattr(self.mqtt_client, "_kamio_wait_for_suback", None)
+        waiter = getattr(self.mqtt_client, "kamio_wait_for_suback", None)
         if waiter is not None:
             await waiter(mid)
 

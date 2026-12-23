@@ -60,34 +60,41 @@ class SmartSocket(Device):
 # =====================================================================
 # Подписчики на встроенные события
 # =====================================================================
+#
+# Каждый подписчик получает КОНВЕРТ события:
+#     {"type": <тип события>, "ts": <datetime публикации UTC>,
+#      "data": <payload dict>}
+# Полезная нагрузка всегда лежит в env["data"]; env["ts"] — автоматическая
+# метка времени EventBus.  filter_fn, наоборот, видит только payload.
 
-def on_state_changed(data: Dict[str, Any]) -> None:
+def on_state_changed(env: Dict[str, Any]) -> None:
     """Синхронный подписчик на device_state_changed.
 
     Событие публикуется автоматически при изменении любого state-поля.
-    Структура data:
+    Структура env["data"]:
         - device_id:  ID устройства
         - field:       имя изменённого поля
         - old_value:   предыдущее значение
         - new_value:   новое значение
-        - timestamp:   время события (добавляется автоматически)
     """
+    data = env["data"]
     logger.info(
         f"[state_changed] {data['device_id']}.{data['field']}: "
         f"{data['old_value']} -> {data['new_value']}"
     )
 
 
-async def on_command_executed(data: Dict[str, Any]) -> None:
+async def on_command_executed(env: Dict[str, Any]) -> None:
     """Асинхронный подписчик на device_command_executed.
 
     Событие публикуется автоматически после выполнения любой команды.
-    Структура data:
+    Структура env["data"]:
         - device_id:  ID устройства
         - command:    имя команды
         - params:     параметры вызова
         - result:     результат выполнения
     """
+    data = env["data"]
     logger.info(
         f"[command_executed] {data['device_id']}.{data['command']}("
         f"params={data['params']}) -> {data['result']}"
@@ -112,28 +119,28 @@ def on_app_stop(data: Dict[str, Any]) -> None:
 ENERGY_ALERT_EVENT = "energy_alert"
 
 
-async def high_priority_logger(data: Dict[str, Any]) -> None:
+async def high_priority_logger(env: Dict[str, Any]) -> None:
     """Подписчик с высоким приоритетом (priority=10) — выполнится первым.
 
     В EventBus подписчики с бОльшим значением priority выполняются раньше.
     Это полезно для критичных обработчиков (логирование, аудит), которые
     должны получить событие до остальных.
     """
-    logger.warning(f"[priority=10] ENERGY ALERT: {data}")
+    logger.warning(f"[priority=10] ENERGY ALERT: {env['data']}")
 
 
-async def medium_priority_handler(data: Dict[str, Any]) -> None:
+async def medium_priority_handler(env: Dict[str, Any]) -> None:
     """Подписчик со средним приоритетом (priority=5)."""
-    logger.info(f"[priority=5] Обработка тревоги: device={data.get('device_id')}")
+    logger.info(f"[priority=5] Обработка тревоги: device={env['data'].get('device_id')}")
 
 
-async def low_priority_notifier(data: Dict[str, Any]) -> None:
+async def low_priority_notifier(env: Dict[str, Any]) -> None:
     """Подписчик с низким приоритетом (priority=0, по умолчанию).
 
     Выполнится последним — подходит для уведомлений, которые не зависят
     от других обработчиков.
     """
-    logger.info(f"[priority=0] Уведомление: {data.get('message', 'нет сообщения')}")
+    logger.info(f"[priority=0] Уведомление: {env['data'].get('message', 'нет сообщения')}")
 
 
 # =====================================================================
@@ -156,13 +163,15 @@ def filter_energy_only(data: Dict[str, Any]) -> bool:
     return data.get("field") == "energy_kwh"
 
 
-def on_power_change(data: Dict[str, Any]) -> None:
+def on_power_change(env: Dict[str, Any]) -> None:
     """Подписчик, получающий только изменения поля 'power' (через filter_fn)."""
+    data = env["data"]
     logger.info(f"[filtered:power] Розетка {data['device_id']} -> {'ON' if data['new_value'] else 'OFF'}")
 
 
-def on_energy_change(data: Dict[str, Any]) -> None:
+def on_energy_change(env: Dict[str, Any]) -> None:
     """Подписчик, получающий только изменения поля 'energy_kwh' (через filter_fn)."""
+    data = env["data"]
     logger.info(f"[filtered:energy] Энергия {data['device_id']} = {data['new_value']} kWh")
 
 
@@ -170,9 +179,9 @@ def on_energy_change(data: Dict[str, Any]) -> None:
 # Демонстрация unsubscribe_event
 # =====================================================================
 
-def temporary_subscriber(data: Dict[str, Any]) -> None:
+def temporary_subscriber(env: Dict[str, Any]) -> None:
     """Временный подписчик, который будет отписан через unsubscribe_event."""
-    logger.info(f"[temporary] Это сообщение больше не появится после отписки: {data}")
+    logger.info(f"[temporary] Это сообщение больше не появится после отписки: {env['data']}")
 
 
 # =====================================================================
@@ -396,10 +405,11 @@ async def demo_priority_detailed(app):
 
 def complex_filter(data: Dict[str, Any]) -> bool:
     """Сложный фильтр: пропускает только события от устройства 'living_room_socket',
-    где поле 'power' изменилось на True, и значение больше 0.
+    где поле 'power' изменилось на True.
 
-    filter_fn может содержать любую логику — это обычный предикат.
-    Доступ ко всем полям data позволяет создавать сложные условия.
+    filter_fn получает только payload (env["data"]) — метаданные конверта
+    (env["type"], env["ts"]) ему недоступны.  Это обычный предикат: доступ
+    ко всем полям payload позволяет создавать сложные условия.
     """
     # Проверяем device_id
     if data.get("device_id") != "living_room_socket":
@@ -410,17 +420,14 @@ def complex_filter(data: Dict[str, Any]) -> bool:
     # Проверяем, что новое значение — True
     if data.get("new_value") is not True:
         return False
-    # Проверяем наличие timestamp
-    if "timestamp" not in data:
-        return False
     return True
 
 
-def on_complex_filter_match(data: Dict[str, Any]) -> None:
+def on_complex_filter_match(env: Dict[str, Any]) -> None:
     """Подписчик со сложным фильтром — вызывается только при всех условиях."""
     logger.info(
-        f"[complex_filter] Розетка {data['device_id']} включена "
-        f"(power=True, timestamp есть)"
+        f"[complex_filter] Розетка {env['data']['device_id']} включена "
+        f"(power=True, ts={env['ts']})"
     )
 
 
@@ -449,17 +456,17 @@ async def demo_complex_filter(app, socket):
 # Демонстрация: sync vs async callback
 # =====================================================================
 
-def sync_callback_demo(data: Dict[str, Any]) -> None:
+def sync_callback_demo(env: Dict[str, Any]) -> None:
     """Синхронный callback — выполняется без await.
 
     EventBus автоматически определяет, является ли callback
     синхронным или асинхронным (через inspect.iscoroutinefunction),
     и вызывает его соответствующим образом.
     """
-    logger.info(f"[sync] Синхронный callback получил: {data.get('test_value')}")
+    logger.info(f"[sync] Синхронный callback получил: {env['data'].get('test_value')}")
 
 
-async def async_callback_demo(data: Dict[str, Any]) -> None:
+async def async_callback_demo(env: Dict[str, Any]) -> None:
     """Асинхронный callback — может использовать await.
 
     Асинхронные callback'и могут выполнять I/O операции (запросы к API,
@@ -467,7 +474,7 @@ async def async_callback_demo(data: Dict[str, Any]) -> None:
     """
     # Имитируем асинхронную операцию
     await asyncio.sleep(0.01)
-    logger.info(f"[async] Асинхронный callback получил: {data.get('test_value')}")
+    logger.info(f"[async] Асинхронный callback получил: {env['data'].get('test_value')}")
 
 
 async def demo_sync_vs_async(app):
@@ -494,32 +501,36 @@ async def demo_sync_vs_async(app):
 # Демонстрация: timestamp auto-add
 # =====================================================================
 
-def on_timestamp_check(data: Dict[str, Any]) -> None:
-    """Проверяет наличие автоматически добавленного timestamp."""
-    ts = data.get("timestamp")
-    logger.info(f"[timestamp] Событие содержит timestamp: {ts} (тип: {type(ts).__name__})")
+def on_timestamp_check(env: Dict[str, Any]) -> None:
+    """Проверяет автоматический ts конверта и payload-ключ timestamp."""
+    logger.info(
+        f"[timestamp] env['ts']={env['ts']} (тип: {type(env['ts']).__name__}), "
+        f"data['timestamp']={env['data'].get('timestamp')}"
+    )
 
 
 async def demo_timestamp_auto_add(app):
-    """Показывает, что EventBus автоматически добавляет timestamp.
+    """Показывает метку времени конверта EventBus.
 
-    При publish() если в data нет ключа 'timestamp' (или он равен None),
-    EventBus автоматически добавляет текущее время в UTC.
+    Каждый подписчик получает конверт {"type", "ts", "data"} — "ts"
+    заполняется автоматически на каждую публикацию.  Ключ "timestamp"
+    внутри payload не особенный: он передаётся как обычные данные и
+    ничего не перезаписывает.
     """
-    logger.info("\n=== Демонстрация: timestamp auto-add ===")
+    logger.info("\n=== Демонстрация: конверт события и ts ===")
 
     test_event = "timestamp_test"
     app.subscribe_event(test_event, on_timestamp_check)
 
-    # Публикуем БЕЗ timestamp — EventBus добавит автоматически
-    logger.info("Публикуем событие БЕЗ timestamp (будет добавлен автоматически)...")
+    # Публикуем БЕЗ timestamp в payload — env['ts'] всё равно заполнен
+    logger.info("Публикуем событие БЕЗ timestamp в payload...")
     await app.publish_event(test_event, {"value": 1})
     await asyncio.sleep(0.2)
 
-    # Публикуем С timestamp — EventBus не перезапишет
+    # Ключ "timestamp" внутри payload — обычные данные, проходят как есть
     from datetime import datetime, timezone
     custom_ts = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-    logger.info(f"Публикуем событие С кастомным timestamp ({custom_ts})...")
+    logger.info(f"Публикуем событие С payload-ключом timestamp={custom_ts}...")
     await app.publish_event(test_event, {"value": 2, "timestamp": custom_ts})
     await asyncio.sleep(0.2)
 
@@ -534,7 +545,7 @@ async def demo_timestamp_auto_add(app):
 _unsub_call_count = 0
 
 
-def on_unsub_test(data: Dict[str, Any]) -> None:
+def on_unsub_test(env: Dict[str, Any]) -> None:
     """Подписчик, который будет удалён через unsubscribe."""
     global _unsub_call_count
     _unsub_call_count += 1

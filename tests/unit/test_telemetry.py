@@ -68,7 +68,7 @@ async def test_push_telemetry_publication_publishes_and_triggers_rules_without_s
         await device.reading.publish(9)
         await asyncio.wait_for(received.wait(), timeout=1)
 
-        assert calls == [{"reading": 9}]
+        assert calls == [{"push": {"reading": 9}}]
         published = [
             Envelope.from_json(payload).data
             for topic, payload, *_ in mock_mqtt.published

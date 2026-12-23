@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 """High-level, agent-friendly primitives.
 
 Everything here produces ordinary Kamio objects (Device subclasses, Rule
@@ -12,10 +10,12 @@ no metaclass magic beyond what Device already does.
   state field on another device when the condition holds.
 """
 
+from __future__ import annotations
+
 import operator as _op
 from typing import Any, Callable, Dict, Optional, Type
 
-from kamio.data_fields import Field
+from kamio.data_fields import Field, config, event, state, telemetry
 from kamio.device import Device
 
 _OPS: Dict[str, Callable[[Any, Any], bool]] = {
@@ -47,6 +47,57 @@ def make_device_class(type_name: str, fields: Dict[str, Field]) -> Type[Device]:
     return type(type_name, (Device,), dict(fields))
 
 
+def make_field(spec: Dict[str, Any]) -> Field:
+    """Build a :class:`Field` from a manifest/MCP spec dict.
+
+    Inverse of the field export in ``Device.get_schema()`` — accepts the
+    same keys (``kind``, ``default``, ``writable``, ``unit``, ``required``,
+    ``description``, ``min``, ``max``, ``choices``) so schemas round-trip
+    without losing validation constraints or descriptions.
+    """
+    if not isinstance(spec, dict):
+        raise TypeError(f"make_field: spec must be a dict, got {type(spec).__name__}")
+
+    def _as_bool(value: Any, default: bool) -> bool:
+        """Coerce a manifest bool — the string "false" is False, not truthy."""
+        if value is None:
+            return default
+        if isinstance(value, str):
+            return value.strip().lower() in ("1", "true", "yes", "on")
+        return bool(value)
+
+    kind = spec.get("kind", "state")
+    description = spec.get("description") or ""
+    default = spec.get("default")
+    required = _as_bool(spec.get("required"), False)
+    min_v = spec.get("min")
+    max_v = spec.get("max")
+    if kind == "state":
+        return state(
+            default=default,
+            writable=_as_bool(spec.get("writable"), True),
+            description=description,
+            min=min_v,
+            max=max_v,
+            choices=spec.get("choices"),
+            required=required,
+        )
+    if kind == "telemetry":
+        return telemetry(
+            default=default,
+            unit=spec.get("unit") or "",
+            description=description,
+            min=min_v,
+            max=max_v,
+            required=required,
+        )
+    if kind == "config":
+        return config(default=default, description=description)
+    if kind == "event":
+        return event(description=description)
+    raise ValueError(f"make_field: unknown field kind {kind!r}")
+
+
 class _WhenBuilder:
     """Fluent builder returned by :func:`when`."""
 
@@ -67,7 +118,14 @@ class _WhenBuilder:
         cmp_fn = _OPS[op]
 
         async def _dsl_rule(event, app):
-            current = event.data.get(field_w)
+            # event.data is the unified nested form {device_id: {field: value}};
+            # fall back to the flat form for hand-built events.
+            data = getattr(event, "data", None) or {}
+            dev_id = getattr(event, "device_id", None)
+            changes = data.get(dev_id, data) if isinstance(data, dict) else {}
+            if not isinstance(changes, dict):
+                changes = {}
+            current = changes.get(field_w)
             if current is None or not cmp_fn(current, threshold):
                 return
             target = app.devices.get(target_id)
@@ -94,4 +152,10 @@ def when(device: Type[Device], field: str, op: str, value: Any) -> _WhenBuilder:
         raise TypeError(f"when: 'device' must be a Device subclass, got {device!r}")
     if field not in device.Kamio_FIELDS:
         raise ValueError(f"when: {device.__name__} has no field {field!r}")
+    field_obj = device.Kamio_FIELDS[field]
+    if field_obj.kind not in ("state", "telemetry"):
+        raise ValueError(
+            f"when: field {field!r} on {device.__name__} has kind "
+            f"{field_obj.kind!r} — only state/telemetry fields trigger rules"
+        )
     return _WhenBuilder(device, field, op, value)

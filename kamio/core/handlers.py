@@ -52,12 +52,17 @@ class DeviceHandler:
         self.debug = debug
         self.logger = logging.getLogger(f"Kamio.handler.{node.device_id}")
 
-        app = getattr(device, "_app", None)
+        app = device.attached_app
         if app is not None:
 
             async def _on_state_changed(
                 device_id: str, field: str, old_val: Any, new_val: Any
             ) -> None:
+                # Mirror locally-applied state into StateManager: own /ds
+                # echoes are consumed before handle_incoming, so without this
+                # the manager never sees state changes made inside the process.
+                if state_manager is not None:
+                    state_manager.update_state(device_id, {field: new_val})
                 await app.event_bus.publish(
                     "device_state_changed",
                     {
@@ -117,27 +122,14 @@ class DeviceHandler:
                 if "node" in sig.parameters:
                     extra["node"] = self.node
                 if "app" in sig.parameters:
-                    extra["app"] = getattr(self.device, "_app", None)
+                    extra["app"] = self.device.attached_app
                 if extra:
                     params = {**params, **extra}  # merge injected kwargs
 
-            # Route set_<field> commands to handle_state for HA compatibility.
-            # Only writable *state* fields qualify — anything else falls
-            # through to handle_command() which raises AttributeError, so a
-            # bogus setter produces an error ACK instead of a fake "ok".
-            if method is None and method_name.startswith("set_"):
-                field_name = method_name[4:]
-                value = params.get("value", params.get("field_value"))
-                field = self.device.Kamio_FIELDS.get(field_name)
-                if field is not None and field.kind == "state" and field.writable:
-                    applied = await self.device.handle_state({field_name: value})
-                    await self.send_ack(
-                        env,
-                        result={"result": applied},
-                        response_type=EnvelopeType.COMMAND_ACK,
-                    )
-                    return
-
+            # set_<field> routing lives in Device.handle_command so both the
+            # local and MQTT paths share one implementation (denied-field
+            # policy, device_command_executed event, ValidationError for a
+            # missing value).
             result = await self.device.handle_command(method_name, params)
             await self.send_ack(
                 env,
@@ -204,8 +196,8 @@ class DeviceHandler:
         if self.state_manager:
             self.state_manager.update_state(env.source, env.data)
 
-        app = getattr(self.device, "_app", None)
-        if app:
+        app = self.device.attached_app
+        if app is not None:
             if env.source == self.node.device_id:
                 await app.rules.handle_device_update(env.source, env.data)
             else:

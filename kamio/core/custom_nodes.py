@@ -230,6 +230,14 @@ class CustomNodeManager:
     # Registration
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _on_loop_thread(loop: asyncio.AbstractEventLoop) -> bool:
+        """True when called from the thread running *loop*."""
+        try:
+            return asyncio.get_running_loop() is loop
+        except RuntimeError:
+            return False
+
     def register_node(self, name: str, node: CustomNode) -> None:
         """
         Register a custom node.
@@ -249,15 +257,24 @@ class CustomNodeManager:
         # Documented lifecycle: a node registered while the app is running
         # starts immediately.  The task handle is kept so unregister_node()
         # can cancel it before it leaks subscriptions (SCAN-15).
-        loop = getattr(self._app, "_loop", None)
+        loop = self._app.loop
         if (
-            getattr(self._app, "_is_running", False)
+            self._app.is_running
             and isinstance(loop, asyncio.AbstractEventLoop)
             and loop.is_running()
         ):
-            task = loop.create_task(self._start_and_log(name, node))
-            self._start_tasks[name] = task
-            task.add_done_callback(partial(self._forget_start_task, name))
+
+            def _spawn() -> None:
+                task = loop.create_task(self._start_and_log(name, node))
+                self._start_tasks[name] = task
+                task.add_done_callback(partial(self._forget_start_task, name))
+
+            # loop.create_task() is not thread-safe — marshal the spawn onto
+            # the loop thread when registering from a worker thread.
+            if self._on_loop_thread(loop):
+                _spawn()
+            else:
+                loop.call_soon_threadsafe(_spawn)
 
     def _forget_start_task(self, name: str, task: asyncio.Task) -> None:
         """Done-callback removing a finished start task from tracking."""
@@ -289,11 +306,18 @@ class CustomNodeManager:
             return
         node = self._nodes.pop(name)
 
+        loop = self._app.loop
+        usable_loop = isinstance(loop, asyncio.AbstractEventLoop) and not loop.is_closed()
+
         # Cancel a still-in-flight start task; its own teardown cleans up
-        # whatever subscriptions it had already made.
+        # whatever subscriptions it had already made.  Task.cancel() is not
+        # thread-safe — marshal onto the loop when called off it.
         start_task = self._start_tasks.pop(name, None)
         if start_task is not None and not start_task.done():
-            start_task.cancel()
+            if usable_loop and loop.is_running() and not self._on_loop_thread(loop):
+                loop.call_soon_threadsafe(start_task.cancel)
+            else:
+                start_task.cancel()
 
         # Clean up the node's MQTT subscriptions.  Cleanup is driven by
         # ``_subscriptions`` rather than ``is_running`` so a node whose
@@ -301,8 +325,7 @@ class CustomNodeManager:
         # async, so schedule it on the app's event loop if one is available;
         # fall back to a synchronous best-effort unsubscribe otherwise.
         if node.is_running:
-            loop = getattr(self._app, "_loop", None)
-            if isinstance(loop, asyncio.AbstractEventLoop) and not loop.is_closed():
+            if usable_loop:
 
                 async def _stop_and_teardown() -> None:
                     try:
@@ -314,10 +337,16 @@ class CustomNodeManager:
                         # forgets to call super().
                         node._teardown_subscriptions()
 
-                task = loop.create_task(_stop_and_teardown())
-                # Track the task so errors are logged and it isn't GC'd early.
-                self._stop_tasks.add(task)
-                task.add_done_callback(self._stop_tasks.discard)
+                def _spawn() -> None:
+                    task = loop.create_task(_stop_and_teardown())
+                    # Track the task so errors are logged and it isn't GC'd early.
+                    self._stop_tasks.add(task)
+                    task.add_done_callback(self._stop_tasks.discard)
+
+                if self._on_loop_thread(loop):
+                    _spawn()
+                else:
+                    loop.call_soon_threadsafe(_spawn)
             else:
                 # No running loop — do a synchronous best-effort cleanup of
                 # subscriptions so they don't leak past the node's lifetime.

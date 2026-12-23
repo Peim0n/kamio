@@ -252,15 +252,16 @@ async def main():
     app.register_hook("on_device_added", on_device_added)
 
     # Подписка на security_alert через Event Bus
+    # (подписчик получает конверт {"type", "ts", "data"} — payload в data)
     app.subscribe_event(
         "security_alert",
-        lambda d: logger.critical(f"🚨🚨 SECURITY: {d}"),
+        lambda env: logger.critical(f"🚨🚨 SECURITY: {env['data']}"),
     )
 
     # Подписка на изменения состояния для логирования
     app.subscribe_event(
         "device_state_changed",
-        lambda d: logger.debug(f"📊 {d['device_id']}.{d['field']}: {d['old_value']} → {d['new_value']}"),
+        lambda env: logger.debug(f"📊 {env['data']['device_id']}.{env['data']['field']}: {env['data']['old_value']} → {env['data']['new_value']}"),
         filter_fn=lambda d: d.get("field") in ("power", "heating", "is_open", "position"),
     )
 
@@ -593,15 +594,16 @@ async def extended_main():
     app.register_hook("on_device_added", on_device_added)
 
     # Подписка на security_alert через Event Bus
+    # (подписчик получает конверт {"type", "ts", "data"} — payload в data)
     app.subscribe_event(
         "security_alert",
-        lambda d: logger.critical(f"🚨🚨 SECURITY: {d}"),
+        lambda env: logger.critical(f"🚨🚨 SECURITY: {env['data']}"),
     )
 
     # Подписка на изменения состояния для логирования
     app.subscribe_event(
         "device_state_changed",
-        lambda d: logger.debug(f"📊 {d['device_id']}.{d['field']}: {d['old_value']} → {d['new_value']}"),
+        lambda env: logger.debug(f"📊 {env['data']['device_id']}.{env['data']['field']}: {env['data']['old_value']} → {env['data']['new_value']}"),
         filter_fn=lambda d: d.get("field") in ("power", "heating", "is_open", "position"),
     )
 

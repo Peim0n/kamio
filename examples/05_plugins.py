@@ -130,24 +130,28 @@ class DeviceAlertPlugin(Plugin):
         context.register_hook("on_after_start", self._on_app_started)
 
     # --- Callback-методы ---
+    # Каждый подписчик получает конверт {"type", "ts", "data"} —
+    # payload события лежит в env["data"].
 
-    def _on_device_added(self, data: dict) -> None:
+    def _on_device_added(self, env: dict) -> None:
         """Callback для события 'device_added'."""
         self._alert_count += 1
+        data = env["data"]
         device_id = data.get("device_id", "?")
         device_type = data.get("device_type", "?")
         self.logger.info(f"🔔 [плагин] Устройство добавлено: "
                          f"id='{device_id}', type='{device_type}'")
 
-    def _on_device_removed(self, data: dict) -> None:
+    def _on_device_removed(self, env: dict) -> None:
         """Callback для события 'device_removed'."""
         self._alert_count += 1
-        device_id = data.get("device_id", "?")
+        device_id = env["data"].get("device_id", "?")
         self.logger.info(f"🔔 [плагин] Устройство удалено: id='{device_id}'")
 
-    def _on_state_changed(self, data: dict) -> None:
+    def _on_state_changed(self, env: dict) -> None:
         """Callback для события 'device_state_changed'."""
         self._alert_count += 1
+        data = env["data"]
         device_id = data.get("device_id", "?")
         field = data.get("field", "?")
         old_val = data.get("old_value")
@@ -293,8 +297,8 @@ class NotificationPlugin(Plugin):
     def subscribe_events(self, context: PluginContext) -> None:
         context.subscribe("device_added", self._notify)
 
-    def _notify(self, data: dict) -> None:
-        device_id = data.get("device_id", "?")
+    def _notify(self, env: dict) -> None:
+        device_id = env["data"].get("device_id", "?")
         self.logger.info(f"📧 [уведомление] Новое устройство: '{device_id}'")
 
 
@@ -699,13 +703,13 @@ class PluginLoadedSubscriber(Plugin):
         context.subscribe("plugin_loaded", self._on_plugin_loaded)
         context.subscribe("plugin_unloaded", self._on_plugin_unloaded)
 
-    def _on_plugin_loaded(self, data: dict) -> None:
-        plugin_name = data.get("plugin_name", "?")
-        plugin_version = data.get("plugin_version", "?")
+    def _on_plugin_loaded(self, env: dict) -> None:
+        plugin_name = env["data"].get("plugin_name", "?")
+        plugin_version = env["data"].get("plugin_version", "?")
         self.logger.info(f"📡 [subscriber] Плагин загружен: {plugin_name} v{plugin_version}")
 
-    def _on_plugin_unloaded(self, data: dict) -> None:
-        plugin_name = data.get("plugin_name", "?")
+    def _on_plugin_unloaded(self, env: dict) -> None:
+        plugin_name = env["data"].get("plugin_name", "?")
         self.logger.info(f"📡 [subscriber] Плагин выгружен: {plugin_name}")
 
 

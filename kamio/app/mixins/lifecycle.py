@@ -56,7 +56,9 @@ class LifecycleMixin:
             # If a signal handler scheduled stop() concurrently, wait for it
             # to finish — otherwise returning here lets asyncio.run() cancel
             # the in-flight shutdown mid-flight.
-            if stop_task is not None and not stop_task.done():
+            # pragma: no cover - stop_task is only set by signal handlers,
+            # which add_signal_handler cannot register on Windows.
+            if stop_task is not None and not stop_task.done():  # pragma: no cover
                 try:
                     await asyncio.shield(stop_task)
                 except asyncio.CancelledError:
@@ -90,11 +92,12 @@ class LifecycleMixin:
             return
 
         self._loop = asyncio.get_running_loop()
-        # Ensure the background-task sets exist so attribute access is uniform.
-        for attr in ("_bg_tasks", "_mqtt_bg_tasks"):
-            if getattr(self, attr, None) is None:
-                setattr(self, attr, set())
         logger.info("KamioApp starting...")
+        # Re-assert Kamio's gmqtt callbacks: assigning client.on_* after
+        # __init__ silently replaced the installed chain (gmqtt setters
+        # cannot be intercepted).  Re-installing chains the caller's
+        # callback underneath ours instead of losing Kamio's dispatch.
+        self._install_mqtt_callbacks()
         await self.hooks.trigger("on_before_start")
 
         try:
@@ -158,7 +161,7 @@ class LifecycleMixin:
         remaining cleanup and leak resources (tasks, connections,
         subscriptions).
         """
-        timeout = getattr(self, "shutdown_timeout", self.shutdown_timeout)
+        timeout = self.shutdown_timeout
 
         async def _safe(step: str, coro):
             try:
@@ -170,8 +173,22 @@ class LifecycleMixin:
         await _safe("custom_nodes.stop_all", self.custom_nodes.stop_all())
 
         if self._device_nodes:
-            stop_tasks = [node.stop() for node in list(self._device_nodes.values())]
-            await _safe("device_nodes.stop", asyncio.gather(*stop_tasks, return_exceptions=True))
+
+            async def _stop_device_nodes() -> None:
+                nodes = list(self._device_nodes.values())
+                results = await asyncio.gather(
+                    *(node.stop() for node in nodes), return_exceptions=True
+                )
+                # gather(return_exceptions=True) collects instead of raising —
+                # surface each failed stop or it silently leaks.
+                for node, result in zip(nodes, results):
+                    if isinstance(result, BaseException):
+                        logger.error(
+                            f"node.stop() failed for '{node.device_id}': {result}",
+                            exc_info=result,
+                        )
+
+            await _safe("device_nodes.stop", _stop_device_nodes())
 
         await _safe("server_node.stop", self.server_node.stop())
 
@@ -199,11 +216,9 @@ class LifecycleMixin:
         so they cannot leak past shutdown.
         """
         pending: list = []
-        for attr in ("_bg_tasks", "_mqtt_bg_tasks"):
-            tasks = getattr(self, attr, None)
-            if not tasks:
-                continue
-            pending.extend(t for t in list(tasks) if not t.done())
+        for tasks in (self._bg_tasks, self._mqtt_bg_tasks):
+            if tasks:
+                pending.extend(t for t in list(tasks) if not t.done())
         if not pending:
             return
         try:
@@ -211,7 +226,8 @@ class LifecycleMixin:
                 asyncio.gather(*pending, return_exceptions=True), timeout=timeout
             )
         except asyncio.TimeoutError:
-            for task in pending:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+            # wait_for already cancelled and drained the gather — nothing
+            # left to re-await; just report the stragglers.
+            logger.warning(
+                f"{len(pending)} background tasks did not finish within {timeout}s"
+            )

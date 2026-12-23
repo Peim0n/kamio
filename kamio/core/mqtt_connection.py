@@ -7,6 +7,8 @@ from urllib.parse import urlparse
 
 import gmqtt
 
+from kamio.errors import KamioTimeoutError
+
 #: Upper bound for the "early SUBACK/UNSUBACK" caches to prevent unbounded
 #: growth if many subscriptions are confirmed before their waiter is set up.
 _ACK_CACHE_LIMIT = 1024
@@ -87,11 +89,10 @@ class MqttConnection:
         self.client.on_subscribe = self._on_subscribe
         self.client.on_unsubscribe = self._on_unsubscribe
         # Expose the wait helpers on the client so BaseNode can await them via
-        # ``self.mqtt._kamio_wait_for_suback(mid)``.  This is an explicit
-        # adapter contract rather than opaque monkey-patching: the attributes
-        # are set unconditionally and documented.
-        self.client._kamio_wait_for_suback = self._wait_for_suback  # type: ignore[attr-defined]
-        self.client._kamio_wait_for_unsuback = self._wait_for_unsuback  # type: ignore[attr-defined]
+        # ``self.mqtt.kamio_wait_for_suback(mid)``.  These public names are
+        # the contract; nodes feature-detect them with getattr().
+        self.client.kamio_wait_for_suback = self._wait_for_suback  # type: ignore[attr-defined]
+        self.client.kamio_wait_for_unsuback = self._wait_for_unsuback  # type: ignore[attr-defined]
 
         if parsed.username:
             self.client.set_auth_credentials(parsed.username, parsed.password)
@@ -244,8 +245,8 @@ class MqttConnection:
         acks[mid] = event
         try:
             await asyncio.wait_for(event.wait(), timeout=timeout)
-        except asyncio.TimeoutError:
-            raise TimeoutError(f"Timed out waiting for {label} (mid={mid})")
+        except asyncio.TimeoutError as e:
+            raise KamioTimeoutError(f"Timed out waiting for {label} (mid={mid})") from e
         finally:
             acks.pop(mid, None)
 

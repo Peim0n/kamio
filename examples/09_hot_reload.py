@@ -84,7 +84,7 @@ from kamio import RuleEvent
 
 async def on_count_change(event: RuleEvent, app):
     """Срабатывает при изменении поля 'count' на CounterDevice."""
-    count = event.data.get("count", 0)
+    count = event.get("count", 0)
     # Получаем порог из конфигурации приложения
     threshold = app.config.get("counter.threshold", 5, cast=int)
     if count >= threshold:
@@ -139,26 +139,28 @@ async def on_config_changed(file_path: str) -> None:
 # =====================================================================
 
 
-async def on_hot_reload_rules(data: Dict[str, Any]) -> None:
+async def on_hot_reload_rules(env: Dict[str, Any]) -> None:
     """Событие hot_reload_rules — публикуется после успешной перезагрузки правил.
 
-    Структура data:
+    Подписчик получает конверт {"type", "ts", "data"}.  Структура data:
         - file_path: путь к перезагруженному файлу
         - replaced:  количество заменённых правил
     """
+    data = env["data"]
     logger.info(
         f"[EVENT] Правила перезагружены: {data.get('file_path')}, "
         f"заменено: {data.get('replaced', 0)}"
     )
 
 
-async def on_hot_reload_error(data: Dict[str, Any]) -> None:
+async def on_hot_reload_error(env: Dict[str, Any]) -> None:
     """Событие hot_reload_error — публикуется при ошибке перезагрузки.
 
-    Структура data:
+    Структура env["data"]:
         - file_path: путь к файлу, вызвавшему ошибку
         - error:     строка ошибки
     """
+    data = env["data"]
     logger.error(f"[EVENT] Ошибка hot reload: {data.get('file_path')}: {data.get('error')}")
 
 
@@ -347,7 +349,8 @@ async def demo_reload_config(app, config_path):
     from kamio.core.hot_reload import reload_config_from_file
 
     # Подписываемся на событие hot_reload_config
-    async def on_config_reloaded(data: Dict[str, Any]) -> None:
+    async def on_config_reloaded(env: Dict[str, Any]) -> None:
+        data = env["data"]
         logger.info(f"[hot_reload_config] Файл: {data.get('file_path')}")
         config = data.get("config", {})
         logger.info(f"[hot_reload_config] Новые настройки: {config}")
@@ -384,9 +387,9 @@ async def demo_hot_reload_error_event(app):
     # Дополнительно логируем
     error_received: list[str] = []
 
-    async def on_error(data: Dict[str, Any]) -> None:
-        error_received.append(data.get("error", ""))
-        logger.info(f"[hot_reload_error demo] Ошибка: {data.get('error')}")
+    async def on_error(env: Dict[str, Any]) -> None:
+        error_received.append(env["data"].get("error", ""))
+        logger.info(f"[hot_reload_error demo] Ошибка: {env['data'].get('error')}")
 
     app.subscribe_event("hot_reload_error", on_error)
 

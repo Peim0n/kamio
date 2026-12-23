@@ -19,9 +19,18 @@ class EventBus(AsyncPriorityDispatcher):
     - HooksManager handles internal lifecycle interception (framework internals).
     - EventBus is a public API for user-defined event-driven logic.
 
+    Every published event is delivered to subscribers as an envelope dict::
+
+        {"type": <event_type>, "ts": <datetime>, "data": <payload dict>}
+
+    ``publish(event_type, data)`` callers keep passing the plain payload —
+    the bus wraps it.  Subscribers and ``filter_fn`` predicates receive the
+    envelope, so event fields live under ``envelope["data"]``.
+
     Features:
     - subscribe/unsubscribe with per-subscriber filter and priority
-    - Sync and async callbacks (auto-detected)
+    - Sync and async callbacks (auto-detected, including callable objects
+      with ``async def __call__``)
     - Sequential execution in priority order (highest first)
     - Errors in callbacks are logged and do not stop other subscribers
     """
@@ -41,8 +50,11 @@ class EventBus(AsyncPriorityDispatcher):
 
         Args:
             event_type: Event name (e.g. 'device_state_changed').
-            callback: Sync or async callable receiving the event data dict.
-            filter_fn: Optional predicate(data) -> bool. Callback is skipped when False.
+            callback: Sync or async callable receiving the event envelope
+                ``{"type", "ts", "data"}``.
+            filter_fn: Optional predicate(data) -> bool evaluated on the
+                event payload (``envelope["data"]``).  The callback is
+                skipped when it returns ``False``.
             priority: Subscribers with higher value execute first (default 0).
         """
         self._register(event_type, (callback, filter_fn), priority=priority)
@@ -75,29 +87,34 @@ class EventBus(AsyncPriorityDispatcher):
         """
         Publish an event to all matching subscribers.
 
-        Automatically adds 'timestamp' to data if not present (or if explicitly
-        set to ``None``).  Applies per-subscriber filter before calling.
-        Errors in callbacks are caught, logged, and do not stop others.
+        ``data`` is the event payload; subscribers receive the envelope
+        ``{"type": event_type, "ts": <utcnow>, "data": data}``.  Errors in
+        callbacks are caught, logged, and do not stop others.
         """
         if not self._has(event_type):
             return
-        if not data.get("timestamp"):
-            data = {"timestamp": _now(), **data}
-        await self._dispatch(event_type, data)
+        envelope = {"type": event_type, "ts": _now(), "data": dict(data)}
+        await self._dispatch(event_type, envelope)
 
-    async def _invoke(self, item: Any, data: Dict[str, Any]) -> None:
+    async def _invoke(self, item: Any, envelope: Dict[str, Any]) -> None:
         """Invoke a subscriber after applying its optional filter."""
         callback, filter_fn = item
         if filter_fn is not None:
             try:
-                passes = filter_fn(data)
+                passes = filter_fn(envelope["data"])
             except Exception as fe:
-                self.logger.error(f"Error in filter for subscriber '{callback.__name__}': {fe}")
+                name = getattr(callback, "__name__", repr(callback))
+                self.logger.error(f"Error in filter for subscriber '{name}': {fe}")
                 return
             if not passes:
                 return
 
         if inspect.iscoroutinefunction(callback):
-            await callback(data)
-        else:
-            callback(data)
+            await callback(envelope)
+            return
+        result = callback(envelope)
+        # Callable instances with ``async def __call__`` are not detected by
+        # iscoroutinefunction — await whatever awaitable they return so the
+        # event is not silently dropped.
+        if inspect.isawaitable(result):
+            await result

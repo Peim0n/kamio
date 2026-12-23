@@ -156,26 +156,28 @@ class MessageBoard(Device):
 # Подписчики на события для логирования
 # =====================================================================
 
-async def on_device_added(data: Dict[str, Any]) -> None:
+async def on_device_added(env: Dict[str, Any]) -> None:
     """Логирование добавления устройства (встроенное событие).
 
+    Подписчики получают конверт {"type", "ts", "data"} — payload в data.
     При включённом HA Discovery, announce() вызывается автоматически
     после публикации этого события.
     """
+    data = env["data"]
     logger.info(
         f"[device_added] {data['device_id']} (type={data['device_type']}) "
         f"— HA discovery будет опубликован автоматически"
     )
 
 
-async def on_device_removed(data: Dict[str, Any]) -> None:
+async def on_device_removed(env: Dict[str, Any]) -> None:
     """Логирование удаления устройства.
 
     При включённом HA Discovery, clear() вызывается автоматически
     перед публикацией этого события, чтобы HA убрал сущности.
     """
     logger.info(
-        f"[device_removed] {data['device_id']} — HA discovery очищен"
+        f"[device_removed] {env['data']['device_id']} — HA discovery очищен"
     )
 
 

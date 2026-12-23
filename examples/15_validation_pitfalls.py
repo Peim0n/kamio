@@ -6,16 +6,16 @@
 
 В этом файле демонстрируются неочевидные поведения системы валидации Kamio:
 
-    1. Конструктор kwargs ПОЛНОСТЬЮ обходят валидацию (initial field storage)
-    2. _apply_defaults тоже обходят валидацию
+    1. Конструктор kwargs валидируются (min/max, choices), неизвестные — warning
+    2. Невалидный default — warning при объявлении класса (device_meta)
     3. Строка "42" коэрцируется в float и сохраняется как float; "abc" → ValueError
     4. Choices: строка "42" != int 42 — валидация choices использует точное сравнение
     5. bool исключён из числового приведения (True на float-поле → ValueError)
     6. handle_state валидирует ВСЕ поля ДО применения ЛЮБОГО (атомарность)
-    7. handle_config валидирует поле за полем (НЕ атомарно)
+    7. handle_config атомарен — все поля валидируются до применения любого
     8. Неизвестные/non-writable поля в handle_state тихо игнорируются (DEBUG log)
-    9. required=True НЕ проверяется во время выполнения (только документация схемы)
-   10. Опечатки в kwargs попадают в **metadata тихо (напр. writablee=True)
+    9. required=True — warning при пустом значении, но НЕ ошибка
+   10. Опечатки в kwargs (writablee=True) — теперь ловятся warning'ом
    11. _set_state обходит валидацию полностью (внутренний метод)
    12. Команды с префиксом set_ авто-маршрутизируются в handle_state (HA совместимость)
 
@@ -36,7 +36,7 @@ logging.basicConfig(level=logging.CRITICAL)
 
 
 # =====================================================================
-# 1. Конструктор kwargs обходят валидацию
+# 1. Конструктор kwargs валидируются (раньше обходили — теперь нет)
 # =====================================================================
 
 class Thermostat(Device):
@@ -46,24 +46,36 @@ class Thermostat(Device):
 
 
 def test_constructor_kwargs_bypass_validation():
-    """kwargs в __init__ используют initial field storage — валидация НЕ вызывается.
+    """kwargs в __init__ проходят ту же валидацию, что и handle_state.
 
-    НЕПРАВИЛЬНО (если ожидается валидация):
-        dev = Thermostat(temperature=999.0)  # Ожидаем ValueError, но его нет!
+    Раньше kwargs шли через initial field storage и обходили валидацию —
+    это была ловушка.  Теперь ``Thermostat(temperature=999.0)`` сразу
+    бросает ValueError, как и ``handle_state``.
 
     ПРАВИЛЬНО:
-        dev = Thermostat()
-        await dev.handle_state({"temperature": 999.0})  # ValueError здесь
+        dev = Thermostat(temperature=50.0)   # OK — валидное значение
+        dev = Thermostat(temperature=999.0)  # ValueError сразу в __init__
     """
-    # НЕПРАВИЛЬНО: 999.0 > max=100.0, но ошибки нет — kwargs обходят валидацию
-    dev = Thermostat(temperature=999.0)
-    assert dev.temperature.get() == 999.0, "kwargs обошли валидацию: 999.0 принято без ошибки"
+    # 999.0 > max=100.0 — валидация срабатывает прямо в конструкторе
+    try:
+        Thermostat(temperature=999.0)
+        assert False, "Должно было вызвать ValueError для 999.0 > max=100.0"
+    except ValueError as e:
+        assert "temperature" in str(e), f"Ошибка должна называть поле: {e}"
 
-    # То же самое для choices: "invalid" нет в choices, но kwargs это пропускают
-    dev2 = Thermostat(mode="invalid")
-    assert dev2.mode.get() == "invalid", "kwargs обошли choices: 'invalid' принято без ошибки"
+    # То же самое для choices: "invalid" нет в choices -> ValueError
+    try:
+        Thermostat(mode="invalid")
+        assert False, "Должно было вызвать ValueError для mode='invalid'"
+    except ValueError as e:
+        assert "Must be one of" in str(e), f"Ожидали перечисление choices: {e}"
 
-    # ПРАВИЛЬНО: handle_state валидирует и вызывает ValueError
+    # Неизвестные kwargs игнорируются с warning (опечатки видны в логе)
+    dev_ok = Thermostat(temperature=50.0)
+    assert dev_ok.temperature.get() == 50.0
+    Thermostat(units="celsius")  # warning: unknown init kwarg — не падение
+
+    # handle_state валидирует тем же способом
     dev3 = Thermostat()
 
     async def _check():
@@ -74,38 +86,55 @@ def test_constructor_kwargs_bypass_validation():
             assert "too high" in str(e), f"Ожидали 'too high', получили: {e}"
 
     asyncio.run(_check())
-    print("[OK] 1. Конструктор kwargs обходят валидацию (initial field storage)")
+    print("[OK] 1. Конструктор kwargs валидируются: ValueError в __init__")
 
 
 # =====================================================================
 # 2. _apply_defaults тоже обходят валидацию
 # =====================================================================
 
-class SensorWithBadDefault(Device):
-    """Датчик с 'плохим' дефолтом, который нарушает min/max."""
-    # default=-10 нарушает min=0, но _apply_defaults не валидирует
-    pressure: float = state(default=-10.0, min=0.0, max=100.0)
+async def test_bad_default_warns():
+    """Невалидный default ловится при объявлении класса.
 
+    DeviceMeta валидирует каждый default через Field.validate и выдаёт
+    warning в логгере "Kamio.device_meta" — баг виден сразу, а не при
+    первом set().  Само значение при этом применяется (устройство
+    не падает на чужом коде) — это warning, а не ошибка.
 
-async def test_apply_defaults_bypass_validation():
-    """_apply_defaults использует initial field storage для всех полей.
-
-    ВНИМАНИЕ: Дефолтные значения НЕ валидируются. Если default нарушает
-    min/max, это не будет обнаружено до первой попытки установить значение
-    через handle_state или await self.<field>.set(...).
+    ПРАВИЛЬНО:
+        Исправьте default (или min/max) по предупреждению.
     """
-    dev = SensorWithBadDefault()
-    # Дефолт -10.0 нарушает min=0.0, но это не вызывает ошибку
-    assert dev.pressure.get() == -10.0, "Дефолт -10.0 установлен без валидации min=0.0"
+    records = []
+    handler = logging.Handler()
+    handler.emit = lambda record: records.append(record)  # noqa: B023
+    meta_logger = logging.getLogger("Kamio.device_meta")
+    # basicConfig(CRITICAL) в этом файле задвинул бы warning — поднимаем уровень явно
+    old_level = meta_logger.level
+    meta_logger.setLevel(logging.WARNING)
+    meta_logger.addHandler(handler)
+    try:
+        # default=-10 нарушает min=0 → warning при объявлении класса
+        class SensorWithBadDefault(Device):
+            pressure: float = state(default=-10.0, min=0.0, max=100.0)
+    finally:
+        meta_logger.removeHandler(handler)
+        meta_logger.setLevel(old_level)
 
-    # А вот явный вызов set() валидирует!
+    warnings_text = " | ".join(r.getMessage() for r in records)
+    assert "pressure" in warnings_text, f"warning про невалидный default: {warnings_text!r}"
+
+    dev = SensorWithBadDefault()
+    # Значение применилось (warning, не ошибка)
+    assert dev.pressure.get() == -10.0
+
+    # А вот явный вызов set() валидирует строго!
     try:
         await dev.pressure.set(-20.0)
         assert False, "Должно было вызвать ValueError для -20.0 < min=0.0"
     except ValueError as e:
         assert "too low" in str(e)
 
-    print("[OK] 2. _apply_defaults обходит валидацию (default=-10.0 при min=0.0)")
+    print("[OK] 2. Невалидный default: warning при объявлении, значение применено")
 
 
 # =====================================================================
@@ -305,49 +334,48 @@ def test_handle_state_atomic_validation():
 
 
 # =====================================================================
-# 7. handle_config валидирует поле за полем (НЕ атомарно)
+# 7. handle_config атомарен (как handle_state)
 # =====================================================================
 
-class NonAtomicConfig(Device):
+class AtomicConfig(Device):
     """Устройство с config-полями."""
     threshold: float = config(default=22.0)
     offset: float = config(default=0.0)
 
 
-def test_handle_config_non_atomic():
-    """handle_config применяет поля по одному, валидируя каждое.
+def test_handle_config_atomic():
+    """handle_config валидирует ВСЕ поля до применения ЛЮБОГО.
 
-    Если второе поле невалидно, первое УЖЕ применено — НЕ атомарно!
-
-    НЕПРАВИЛЬНО (если ожидается атомарность config):
-        await dev.handle_config({"threshold": 30.0, "offset": "bad"})
-        # Ожидаем, что threshold не изменился — но он уже изменился!
+    Раньше config применял поля по одному — первая ошибка оставляла
+    частично применённый конфиг.  Теперь контракт тот же, что у
+    handle_state: all-or-nothing.
 
     ПРАВИЛЬНО:
-        Понимать, что handle_config не атомарен.
-        Валидируйте данные ДО вызова, если нужна атомарность.
+        await dev.handle_config({"threshold": 30.0, "offset": "bad"})
+        # ValueError — и threshold остаётся 22.0.
     """
-    dev = NonAtomicConfig()
+    dev = AtomicConfig()
     assert dev.threshold == 22.0 and dev.offset == 0.0
 
     async def _check():
-        # threshold=30.0 валидно и применяется, потом offset="bad" вызывает ValueError
-        # НО threshold уже изменён!
         try:
             await dev.handle_config({"threshold": 30.0, "offset": "bad_value"})
             assert False, "Должно было вызвать ValueError для offset='bad_value'"
         except ValueError:
             pass
 
-        # threshold УЖЕ изменился, хотя offset не прошёл — НЕ атомарно!
-        assert dev.threshold == 30.0, (
-            f"threshold должно быть 30.0 (уже применено до ошибки), но {dev.threshold}"
+        # threshold НЕ изменился — вся пачка отклонена (атомарность)
+        assert dev.threshold == 22.0, (
+            f"threshold должно остаться 22.0 (атомарность), но стало {dev.threshold}"
         )
-        # offset не изменился, т.к. ошибка произошла до его применения
         assert dev.offset == 0.0
 
+        # А полностью валидная пачка применяется целиком
+        await dev.handle_config({"threshold": 30.0, "offset": 1.5})
+        assert dev.threshold == 30.0 and dev.offset == 1.5
+
     asyncio.run(_check())
-    print("[OK] 7. handle_config НЕ атомарен: threshold=30.0 применён до ошибки offset")
+    print("[OK] 7. handle_config атомарен: offset='bad' -> ValueError, threshold не тронут")
 
 
 # =====================================================================
@@ -402,27 +430,28 @@ def test_unknown_and_non_writable_ignored():
 
 
 # =====================================================================
-# 9. required=True НЕ проверяется во время выполнения
+# 9. required=True — warning при пустом значении, но НЕ ошибка
 # =====================================================================
 
 class RequiredField(Device):
-    """Поле с required=True — но это только документация."""
+    """Поле с required=True — предупреждение, но не исключение."""
     sensor_id: str = state(default=None, required=True)
     temperature: float = telemetry(default=0.0, required=True)
 
 
-def test_required_not_enforced():
-    """required=True — это только метка для схемы, НЕ валидация.
+def test_required_warns_not_enforced():
+    """required=True — это метка для схемы + warning при пустом значении.
 
-    Ни __init__, ни handle_state, ни _validate_value не проверяют required.
-    Поле со значением None принимается без ошибок.
+    __init__ предупреждает, если required-поле осталось без значения,
+    но ошибку не бросает — устройство должно уметь стартовать без
+    опционального железа.  handle_state required тоже не проверяет.
 
     НЕПРАВИЛЬНО (если ожидается ошибка для None при required=True):
         dev = RequiredField()  # sensor_id=None, но required=True
-        # Ожидаем ошибку — но её нет!
+        # Ошибки нет — только warning в логе!
 
     ПРАВИЛЬНО:
-        Проверяйте required вручную в on_init или внешним кодом.
+        Проверяйте required вручную в on_init, если нужен hard-fail.
     """
     dev = RequiredField()
     # sensor_id=None несмотря на required=True — никакой ошибки
@@ -444,26 +473,20 @@ def test_required_not_enforced():
         assert result == {"sensor_id": "s-1"}, "str применён при required=True"
 
     asyncio.run(_check())
-    print("[OK] 9. required=True НЕ проверяется в runtime — только в схеме")
+    print("[OK] 9. required=True: warning при None, ошибки нет — метка для схемы")
 
 
 # =====================================================================
-# 10. Опечатки в kwargs попадают в **metadata тихо
+# 10. Опечатки в kwargs ловятся warning'ом (не проходят тихо)
 # =====================================================================
 
-class TypoField(Device):
-    """Демонстрация опечатки в параметре state()."""
-    # Опечатка: writablee вместо writable
-    # writable=True (правильный параметр) не передан → default=True
-    # writablee=True попадает в **metadata тихо
-    power: bool = state(default=False, writablee=True)
+def test_misspelled_kwargs_warns():
+    """Опечатка в параметре state() теперь выдаёт предупреждение.
 
-
-def test_misspelled_kwargs_into_metadata():
-    """Опечатки в параметрах state()/telemetry() попадают в **metadata.
-
-    state(writablee=True) — 'writablee' не является параметром state(),
-    поэтому попадает в **metadata. Поле остаётся writable=True (дефолт).
+    **metadata — легитимная точка расширения (driver_params, min_frequency),
+    поэтому неизвестные ключи не отклоняются.  Но ключ, похожий на реальный
+    параметр (writablee → writable), — почти наверняка опечатка, и Kamio
+    предупреждает через логгер "Kamio.fields".
 
     НЕПРАВИЛЬНО:
         power: bool = state(default=False, writablee=True)
@@ -473,18 +496,32 @@ def test_misspelled_kwargs_into_metadata():
         power: bool = state(default=False, writable=False)
         # Правильный параметр 'writable'
     """
-    dev = TypoField()
+    records = []
+    handler = logging.Handler()
+    handler.emit = lambda record: records.append(record)  # noqa: B023
+    fields_logger = logging.getLogger("Kamio.fields")
+    old_level = fields_logger.level
+    fields_logger.setLevel(logging.WARNING)
+    fields_logger.addHandler(handler)
+    try:
+        # Опечатка: writablee вместо writable — warning при объявлении класса
+        class TypoField(Device):
+            power: bool = state(default=False, writablee=True)
+    finally:
+        fields_logger.removeHandler(handler)
+        fields_logger.setLevel(old_level)
+
+    warnings_text = " | ".join(r.getMessage() for r in records)
+    assert "writablee" in warnings_text, f"warning про опечатку не выдан: {warnings_text!r}"
+    assert "writable" in warnings_text, f"warning не подсказал 'writable': {warnings_text!r}"
 
     field = TypoField.Kamio_FIELDS["power"]
     # writable остался True (дефолт), потому что 'writablee' не распознан
-    assert field.writable is True, (
-        "writable=True (дефолт), т.к. 'writablee' попал в metadata, а не в writable"
-    )
-    # Опечатка 'writablee' тихо лежит в metadata
-    assert "writablee" in field.metadata, "Опечатка 'writablee' попала в metadata"
+    assert field.writable is True
+    # ...и всё ещё лежит в metadata (обратная совместимость)
     assert field.metadata["writablee"] is True
 
-    print("[OK] 10. Опечатка 'writablee=True' попала в metadata, writable остался True")
+    print("[OK] 10. Опечатка 'writablee=True' -> warning с подсказкой 'writable'")
 
 
 # =====================================================================
@@ -594,15 +631,15 @@ def main():
     print()
 
     test_constructor_kwargs_bypass_validation()
-    asyncio.run(test_apply_defaults_bypass_validation())
+    asyncio.run(test_bad_default_warns())
     asyncio.run(test_string_coercion_min_max())
     asyncio.run(test_choices_type_sensitivity())
     asyncio.run(test_bool_excluded_from_numeric_coercion())
     test_handle_state_atomic_validation()
-    test_handle_config_non_atomic()
+    test_handle_config_atomic()
     test_unknown_and_non_writable_ignored()
-    test_required_not_enforced()
-    test_misspelled_kwargs_into_metadata()
+    test_required_warns_not_enforced()
+    test_misspelled_kwargs_warns()
     asyncio.run(test_set_state_bypasses_validation())
     test_set_prefix_auto_routing()
 

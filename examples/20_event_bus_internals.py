@@ -230,53 +230,45 @@ async def demo_async_callback_awaited() -> None:
 
 
 # =====================================================================
-# 7. publish() и timestamp: 0/False трактуются как «отсутствует»
+# 7. publish() и timestamp: метка времени живёт в конверте ``ts``
 # =====================================================================
 
 
 async def demo_timestamp_falsy_treated_as_missing() -> None:
-    """publish() добавляет timestamp если ``not data.get("timestamp")``."""
+    """publish() добавляет ``ts`` в конверт; payload передаётся как есть.
+
+    Подписчик получает конверт ``{"type", "ts", "data"}``.  Поле
+    ``"timestamp"`` внутри payload — пользовательское: оно не участвует
+    в формировании ``ts`` и проходит к подписчику без изменений.
+    """
     bus = EventBus()
     received: List[Dict[str, Any]] = []
 
-    bus.subscribe("evt", lambda d: received.append(d))
+    bus.subscribe("evt", lambda env: received.append(env))
 
-    # Случай 1: нет timestamp -> добавляется
+    # Случай 1: ts добавляется в конверт всегда
     await bus.publish("evt", {"v": 1})
-    assert "timestamp" in received[0], "timestamp должен быть добавлен если отсутствует"
     assert isinstance(
-        received[0]["timestamp"], datetime
-    ), f"Ожидался datetime, получен {type(received[0]['timestamp'])}"
+        received[0]["ts"], datetime
+    ), f"Ожидался datetime в конверте, получен {type(received[0]['ts'])}"
+    assert received[0]["data"] == {"v": 1}, "payload передаётся без изменений"
 
-    # Случай 2: timestamp=0 -> НЕПРАВИЛЬНО думать, что 0 будет заменён на datetime.
-    # ``not 0`` == True -> publish() входит в if-блок и создаёт новый dict:
-    #   data = {"timestamp": _now(), **data}
-    # НО **data содержит "timestamp": 0, который ПЕРЕЗАПИСЫВАЕТ _now()!
-    # Итог: подписчик получает timestamp=0, хотя код «пытался» его заменить.
+    # Случай 2: timestamp=0 в payload — обычное поле, ts конверта не трогает
     received.clear()
     await bus.publish("evt", {"v": 2, "timestamp": 0})
-    assert received[0]["timestamp"] == 0, (
-        f"Ожидался 0 (перезаписан **data), получен {received[0]['timestamp']}. "
-        f"Грабли: {{'timestamp': _now(), **data}} -> **data перезаписывает _now()!"
+    assert received[0]["data"]["timestamp"] == 0, (
+        f"Пользовательское поле проходит как есть, получено {received[0]['data']}. "
+        f"``ts`` конверта и ``timestamp`` в payload — разные вещи."
     )
+    assert isinstance(received[0]["ts"], datetime)
 
-    # Случай 3: timestamp=False -> та же грабля: **data перезаписывает
-    received.clear()
-    await bus.publish("evt", {"v": 3, "timestamp": False})
-    assert received[0]["timestamp"] is False, (
-        f"Ожидался False (перезаписан **data), получен {received[0]['timestamp']}. "
-        f"``not False`` == True, но **data ставит False обратно."
-    )
-
-    # Случай 4: timestamp=строка -> сохраняется (truthy)
+    # Случай 3: timestamp=строка -> тоже сохраняется в data
     received.clear()
     custom_ts = "2024-01-01T00:00:00Z"
     await bus.publish("evt", {"v": 4, "timestamp": custom_ts})
-    assert received[0]["timestamp"] == custom_ts, (
-        f"Ожидался {custom_ts}, получен {received[0]['timestamp']}. "
-        f"Truthy timestamp сохраняется."
-    )
-    print("[OK] 7. timestamp: 0/False заменяются (``not data.get(...)``)")
+    assert received[0]["data"]["timestamp"] == custom_ts
+    assert isinstance(received[0]["ts"], datetime)
+    print("[OK] 7. метка времени — в конверте ``ts``; payload не изменяется")
 
 
 # =====================================================================
@@ -354,24 +346,27 @@ async def demo_list_subscribers_no_filter() -> None:
 
 
 async def demo_publish_creates_new_dict() -> None:
-    """publish() создаёт новый dict с timestamp, не мутирует исходный."""
+    """publish() копирует payload в конверт — исходный dict не мутируется."""
     bus = EventBus()
     received: List[Dict[str, Any]] = []
 
-    bus.subscribe("evt", lambda d: received.append(d))
+    bus.subscribe("evt", lambda env: received.append(env))
 
     original = {"v": 42}
     await bus.publish("evt", original)
 
-    # Исходный dict не должен содержать timestamp
-    assert "timestamp" not in original, (
-        f"Исходный dict мутирован! Содержит timestamp. "
-        f"publish() должен создавать новый dict: ``data = {{'timestamp': _now(), **data}}``."
+    # Подписчик получает конверт {"type", "ts", "data"} — НЕ исходный dict
+    assert received[0] is not original, "Подписчику отдаётся конверт, не сам payload"
+    assert received[0]["data"] is not original, (
+        "data копируется через dict(data) — мутации подписчика не тронут исходник"
     )
-    # Полученный подписчиком dict должен содержать timestamp
-    assert "timestamp" in received[0], "Полученный dict должен содержать timestamp"
-    assert received[0]["v"] == 42, "Данные должны сохраниться"
-    print("[OK] 10. publish() создаёт новый dict, исходный не мутируется")
+    # Исходный dict не изменился
+    assert original == {"v": 42}, f"Исходный dict мутирован: {original}"
+    # Метка времени и тип живут в конверте, данные сохранились
+    assert isinstance(received[0]["ts"], datetime)
+    assert received[0]["type"] == "evt"
+    assert received[0]["data"]["v"] == 42
+    print("[OK] 10. publish() копирует payload в конверт, исходный не мутируется")
 
 
 # =====================================================================

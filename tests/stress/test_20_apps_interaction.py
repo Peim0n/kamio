@@ -23,7 +23,7 @@ class Relay(Device):
     @rule(fields=["active"])
     async def on_active_change(self, event: RuleEvent, app: KamioApp):
         """Device-level rule that tracks activations."""
-        if event.data.get("active") is True:
+        if event.get("active") is True:
             self.rule_activations += 1
 
 
@@ -46,7 +46,7 @@ async def test_command_chain_across_20_apps():
 
         @app.rule(device=Relay, fields=["active"])
         async def propagate(event: dict, app: KamioApp):
-            if i < count - 1 and event.data.get("active") is True:
+            if i < count - 1 and event.get("active") is True:
                 target_id = device_ids[i + 1]
                 await app.devices[device_ids[i]].send_command(
                     target_id, "activate", {}, timeout=60.0
@@ -188,14 +188,14 @@ async def test_telemetry_state_command_cascade_20_apps():
 
         @app.rule(device=Sensor, fields=["temp"])
         async def on_sensor_temp(event, app):
-            if event.data.get("temp", 20.0) != 20.0:
+            if event.get("temp", 20.0) != 20.0:
                 await app.devices[sensor_ids[i]].send_command(
                     relay_ids[i], "activate", {}, timeout=60.0
                 )
 
         @app.rule(device=Relay, fields=["status"])
         async def on_relay_status(event, app):
-            if i < count - 1 and event.data.get("status") == "on":
+            if i < count - 1 and event.get("status") == "on":
                 await app.devices[relay_ids[i]].send_command(
                     sensor_ids[i + 1], "bump", {}, timeout=60.0
                 )
@@ -267,21 +267,21 @@ async def test_three_devices_per_app_full_cross_talk_20x3():
 
         @app.rule(device=Switch, fields=["power"])
         async def switch_drives_sensor(event, app):
-            if event.data.get("power") is True:
+            if event.get("power") is True:
                 await app.devices[switch_ids[i]].send_command(
                     sensor_ids[i], "sample", {}, timeout=60.0
                 )
 
         @app.rule(device=Sensor, fields=["reading"])
         async def sensor_drives_actuator(event, app):
-            if event.data.get("reading", 0.0) > 0.0:
+            if event.get("reading", 0.0) > 0.0:
                 await app.devices[sensor_ids[i]].send_command(
                     actuator_ids[i], "move", {}, timeout=60.0
                 )
 
         @app.rule(device=Actuator, fields=["moved"])
         async def actuator_chains_to_next(event, app):
-            if i < app_count - 1 and event.data.get("moved") is True:
+            if i < app_count - 1 and event.get("moved") is True:
                 await app.devices[actuator_ids[i]].send_command(
                     switch_ids[i + 1], "turn_on", {}, timeout=60.0
                 )
@@ -338,7 +338,7 @@ async def test_one_app_100_devices_rule_broadcast():
 
     @app.rule(device=Master, fields=["pulse"])
     async def broadcast_pulse(event, app):
-        if event.data.get("pulse") is True:
+        if event.get("pulse") is True:
             await asyncio.gather(
                 *(app.devices[dev_id].handle_command("toggle", {}) for dev_id in device_ids)
             )
@@ -379,13 +379,13 @@ class Counter(Device):
     @rule(fields=["armed"])
     async def on_arm_change(self, event: RuleEvent, app: KamioApp):
         """Device-level rule that tracks arm state changes."""
-        if event.data.get("armed") is not None:
+        if event.get("armed") is not None:
             self.device_rule_hits += 1
 
     @rule(fields=["temp"])
     async def on_temp_change(self, event: RuleEvent, app: KamioApp):
         """Device-level rule that tracks temperature changes."""
-        if event.data.get("temp", 0.0) > 30.0:
+        if event.get("temp", 0.0) > 30.0:
             self.device_rule_hits += 1
 
 
@@ -405,12 +405,12 @@ async def test_20_apps_100_devices_random_interactions():
 
         @app.rule(device=Counter, fields=["armed"])
         async def on_arm(event, app):
-            if event.data.get("armed") is not None:
+            if event.get("armed") is not None:
                 await app.devices[event.device_id].publish_telemetry({"temp": 35.0})
 
         @app.rule(device=Counter, fields=["temp"])
         async def on_temp(event, app):
-            if event.data.get("temp", 0.0) > 30.0:
+            if event.get("temp", 0.0) > 30.0:
                 await app.devices[event.device_id].handle_command("ping", {})
 
         for j in range(per_app):
@@ -491,12 +491,12 @@ async def test_2_apps_1000_devices_random_interactions():
 
         @app.rule(device=Counter, fields=["armed"])
         async def on_arm(event, app):
-            if event.data.get("armed") is not None:
+            if event.get("armed") is not None:
                 await app.devices[event.device_id].publish_telemetry({"temp": 35.0})
 
         @app.rule(device=Counter, fields=["temp"])
         async def on_temp(event, app):
-            if event.data.get("temp", 0.0) > 30.0:
+            if event.get("temp", 0.0) > 30.0:
                 await app.devices[event.device_id].handle_command("ping", {})
 
         for j in range(per_app):
@@ -620,7 +620,7 @@ async def test_20_types_10_each_maximum_load():
             def make_rule(i=i, j=j, field=field):
                 async def rule(event, app):
                     nonlocal rule_invocations
-                    if event.data.get(field) is True and i + 1 < type_count:
+                    if event.get(field) is True and i + 1 < type_count:
                         next_id = device_ids_by_type[i + 1][0]
                         if next_id in app.devices:
                             rule_invocations += 1

@@ -2,7 +2,7 @@
 
 All notable changes to Kamio will be documented in this file.
 
-## [Unreleased]
+## [1.2.0b] - 2026-12-23
 
 ### Changed — explicit State/Telemetry field API
 - **`State`/`Telemetry` handle access replaces `__setattr__` magic** — inside a device, read with `self.<field>.get()` and write with `await self.<field>.set(value)` (validates, stores, publishes retained MQTT state, triggers matching rules) or `await self.<field>.publish(value)` for telemetry (validates, stores, skips `None`/`NaN`, honours `enable_telemetry`). Batch variants: `await self.set_state(...)` / `await self.publish_telemetry(...)`. **Breaking:**
@@ -11,6 +11,30 @@ All notable changes to Kamio will be documented in this file.
 - **`TaskManagerMixin.create_task`** — unhandled task exceptions are now logged via a done-callback; new `restart=` / `restart_delay=` policy restarts a coroutine *factory* on failure (never on `CancelledError`).
 - **`EchoCache.remember`** — logs WARNING when pending echo entries are evicted past the `limit`.
 - Publishing state/telemetry without an attached `node` logs WARNING and applies locally only.
+- **EventBus wraps payloads in an envelope** — subscribers receive `{"type", "ts", "data"}`, so the publish timestamp is metadata and never collides with a payload key. **Breaking:** read the payload via `env["data"]`.
+- **`RuleEvent.data` is the nested `{device_id: {field: value}}` form** for both event and interval rules; new `event.changes` gives the flat field view of the triggering device and `event.get(field)` reads it directly. **Breaking:** rules that read `event.data.get("field")` must switch to `event.changes`/`event.get(...)`.
+- **`add_rule` supports `watch=` and `condition=`** — instance-level `{device_id: [fields]}` watch maps plus an optional state-snapshot gate; fields on a *device class* are validated at registration against the union of fields over the class and its registered subclasses, so polymorphic base-class rules keep working.
+- **Constructor kwargs are validated** — `Device(..., brightness=999)` raises `ValueError` like `handle_state` does; unknown kwargs warn instead of being silently dropped. Extra kwargs still route to `on_init` when it accepts them.
+- **`allowed_drivers` accepts driver classes** in addition to class-name strings; `allowed_drivers`, `denied_commands`, `max_devices`, `ha_discovery_enabled`, and `app.loop` are now public read-only properties.
+- **HA discovery topics follow the transport contract** — telemetry fields point at the `/dt` topic instead of `/ds`; all devices are re-announced on every MQTT (re)connect.
+- **Test suite is at 100% statement coverage** — 1044 unit + 16 stress tests; `pytest-timeout` enforces a 120 s per-test ceiling.
+
+### Added
+- **`kamio.testing.embedded_broker()`** — in-process MQTT broker (via the optional `amqtt` dependency, `pip install kamio[broker]`) for tests and demos without a system Mosquitto.
+- **`PluginContext` helpers** — plugins can `add_rule()` and `register_device_class()` through the context with automatic cleanup on unload.
+- **`driver_params` field metadata** — per-field driver call parameters (e.g. GPIO pin mapping).
+- **gmqtt `kamio_wait_for_suback` / `kamio_wait_for_unsuback` hooks** — public client APIs awaited after subscribe/unsubscribe; the test-suite `InMemoryBroker` implements them.
+
+### Fixed
+- **`RuleEngine.set_rules` lost updates** — a rule added while `set_rules` awaited task cancellation was silently discarded by the swap; the swap + index rebuild are now atomic under the lock, cancellation is awaited outside it.
+- **`Rule.device_type` ignored a custom `device_type()`** — the event-rule index used `device_class.__name__.lower()`, so rules never dispatched for classes overriding `device_type()`.
+- **`handle_config` was non-atomic** — a failure on one field left earlier fields applied; the batch now validates fully before applying, matching `handle_state`.
+- **Hot reload** — reloading a module outside `sys.path` no longer crashes (`importlib.reload` cannot re-discover it); the file is re-executed into a fresh module and reconciled into the existing object, so `module` identity is preserved while classes removed from the file really disappear. Device classes deleted from a file are unregistered; `hot_reload_rules` fires for empty modules; the debounce key is `(file_path, handler)` so multiple handlers on one file all fire; watchdog skips not-yet-existing directories with a warning instead of crashing `enable()`.
+- **`DeviceNode.dispatch_envelope` leaked a coroutine** when `loop.create_task` raised — the coroutine is now closed, eliminating "never awaited" warnings.
+- **`TelnetDriver` used `assert` for the connected check** — stripped by `python -O`, turning a dropped connection into `AttributeError`; now raises `RuntimeError`.
+- **`ModbusTCPDriver`** — reconnect retries hammered the device; now use exponential backoff (capped). `_close_writer` logs close failures at debug level instead of swallowing them.
+- **`required=True` fields warn at init** when they have neither a default nor an init value; **invalid field defaults warn at class-definition time** via `Field.validate`; **`state()`/`telemetry()`/`event()`/`config()` warn on kwargs** that look like misspelled parameters (`writablee` → `writable`).
+- **Dead module docstrings** — `from __future__` placed before the docstring made `__doc__` empty in six modules; reordered.
 
 ### Removed
 - **`freq=` telemetry scheduler** — `telemetry()` no longer accepts `freq` (raises `TypeError`); `start_telemetry`, `_telemetry_scheduler`, `handle_telemetry_update`, and `read_telemetry_value` are gone. Devices that need periodic polling start their own loop with `self.create_task(..., restart=True)` in `on_start`.

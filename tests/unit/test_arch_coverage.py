@@ -324,8 +324,9 @@ async def test_on_mqtt_connect(mock_mqtt):
     app.subscribe_event("mqtt_connected", received.append)
     app._on_mqtt_connect(mock_mqtt, {}, 0)
     assert await wait_until(lambda: len(received) == 1, timeout=2.0)
-    assert "broker" in received[0]
-    assert "rc" in received[0]
+    assert received[0]["type"] == "mqtt_connected"
+    assert "broker" in received[0]["data"]
+    assert "rc" in received[0]["data"]
 
 
 @pytest.mark.asyncio
@@ -340,7 +341,7 @@ async def test_on_mqtt_disconnect(mock_mqtt):
     app.subscribe_event("mqtt_disconnected", received.append)
     app._on_mqtt_disconnect(mock_mqtt, 0)
     assert await wait_until(lambda: len(received) == 1, timeout=2.0)
-    assert "rc" in received[0]
+    assert "rc" in received[0]["data"]
 
 
 @pytest.mark.asyncio
@@ -375,8 +376,8 @@ async def test_on_mqtt_connect_resubscribes(mock_mqtt):
 
     # Event payloads carry broker/reason details.
     assert await wait_until(lambda: len(connected) >= 1 and len(disconnected) >= 1)
-    assert "rc" in connected[-1] and "broker" in connected[-1]
-    assert "rc" in disconnected[-1]
+    assert "rc" in connected[-1]["data"] and "broker" in connected[-1]["data"]
+    assert "rc" in disconnected[-1]["data"]
     await app.stop()
 
 
@@ -476,7 +477,7 @@ async def test_create_device_rolls_back_on_dropped_suback():
     app = KamioApp(mqtt_broker="mqtt://localhost:1883", client_id="test-suback")
     app.register(SimpleDevice)
     # Shorten the real ACK wait so the dropped SUBACK surfaces quickly.
-    app.mqtt_client._kamio_wait_for_suback = lambda mid: app._mqtt_conn._wait_for_suback(
+    app.mqtt_client.kamio_wait_for_suback = lambda mid: app._mqtt_conn._wait_for_suback(
         mid, timeout=0.2
     )
     await app.start()
@@ -640,10 +641,11 @@ async def test_on_mqtt_message_routes_when_nodes_and_subscribers_exist(mock_mqtt
 
         assert await wait_until(lambda: node.received == [("other/topic", b"hello")], timeout=2.0)
         assert await wait_until(lambda: len(events) == 1, timeout=2.0)
-        assert events[0]["topic"] == "other/topic"
-        assert events[0]["payload"] == b"hello"
-        assert events[0]["qos"] == 1
-        assert events[0]["timestamp"] is not None
+        assert events[0]["type"] == "mqtt_message_received"
+        assert events[0]["data"]["topic"] == "other/topic"
+        assert events[0]["data"]["payload"] == b"hello"
+        assert events[0]["data"]["qos"] == 1
+        assert events[0]["ts"] is not None
     finally:
         await app.stop()
 

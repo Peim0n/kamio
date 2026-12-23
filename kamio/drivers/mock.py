@@ -4,7 +4,7 @@ import asyncio
 import random
 from typing import Any, Dict, Iterable, Optional
 
-from .base import BaseDriver
+from .base import BaseDriver, DriverResult, parse_set_field
 
 
 class MockHardwareDriver(BaseDriver):
@@ -61,9 +61,11 @@ class MockHardwareDriver(BaseDriver):
 
         self.logger.debug(f"Mock executing {command_name} with {params}")
 
-        field = command_name[4:]
+        field = parse_set_field(command_name)
+        if field is None:  # pragma: no cover - rejected by supports_command
+            raise NotImplementedError(f"Command {command_name} not supported")
         self.state[field] = params.get("value")
-        return {"status": "ok", "field": field, "value": self.state[field]}
+        return DriverResult(status="ok", field=field, value=self.state[field])
 
     async def read(self, field_name: str, params: Optional[Dict[str, Any]] = None) -> Any:
         """Simulate a read operation, returning canned data."""

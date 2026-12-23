@@ -128,7 +128,7 @@ async def test_command_triggers_state_change_and_rule():
     await device.handle_command("turn_on", {})
     assert device.power.get() is True
     # Rule should be triggered by state change published by handle_state.
-    assert any(e.get("power") is True for e in events)
+    assert any(e.get("switch", {}).get("power") is True for e in events)
 
 
 @pytest.mark.asyncio
@@ -169,8 +169,8 @@ async def test_driver_command_publishes_executed_event():
     result = await device.handle_command("driver_toggle", {"value": True})
     assert result == {"driver": True, "command": "driver_toggle"}
     assert len(events) == 1
-    assert events[0]["command"] == "driver_toggle"
-    assert events[0]["device_id"] == "switch"
+    assert events[0]["data"]["command"] == "driver_toggle"
+    assert events[0]["data"]["device_id"] == "switch"
 
 
 class Dimmer(Device):
@@ -190,4 +190,4 @@ async def test_auto_routed_set_field_publishes_executed_event():
     assert result == {"level": 5}
     assert device.level.get() == 5
     assert len(events) == 1
-    assert events[0]["command"] == "set_level"
+    assert events[0]["data"]["command"] == "set_level"

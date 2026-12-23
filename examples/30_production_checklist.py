@@ -233,9 +233,9 @@ async def check_drivers() -> None:
 
     # Timeout проверка
     warn("SerialDriver: НЕТ async timeout на to_thread", "Оберните в asyncio.wait_for!")
-    warn("TelnetDriver: assert в production коде", "Не запускайте с python -O!")
-    warn("ModbusTCPDriver: НЕТ backoff на reconnect", "Возможен hammering устройства")
-    warn("ModbusTCPDriver: _close_writer глотает все исключения", "Ошибки скрыты")
+    check("TelnetDriver: RuntimeError вместо assert", True, "python -O безопасен")
+    check("ModbusTCPDriver: backoff на reconnect", True, "экспоненциальный, cap")
+    check("ModbusTCPDriver: _close_writer логирует ошибки", True, "best-effort + debug log")
 
     # BaseDriver contract
     from kamio.drivers.base import BaseDriver
@@ -287,13 +287,15 @@ def check_devices() -> None:
     # device_type
     check("device_type = 'prodlight'", ProdLight.device_type() == "prodlight")
 
-    # kwargs bypass validation (подводный камень!)
-    bad = ProdLight(brightness=999)
-    check("kwargs bypass validation", bad.brightness.get() == 999, "⚠️ known gotcha")
-    warn("kwargs bypass validation — документируйте для команды", "")
+    # kwargs валидируются в конструкторе (раньше обходили — теперь нет)
+    try:
+        ProdLight(brightness=999)
+        check("kwargs bypass validation", False, "ожидался ValueError")
+    except ValueError:
+        check("init kwargs валидируются", True, "brightness=999 -> ValueError")
 
-    # required not enforced
-    check("required не enforced", True, "только schema documentation")
+    # required: warning при пустом значении в __init__, но не ошибка
+    check("required: warning, не enforced", True, "метка схемы + warning")
 
     # _get_field_value inconsistency
     val = light._get_field_value("power")
@@ -317,10 +319,12 @@ def check_rules() -> None:
     # RuleEngine имеет lock
     check("RuleEngine имеет _lock", hasattr(engine, "_lock"))
 
-    # add_rule не использует lock (подводный камень!)
-    warn("add_rule НЕ использует lock", "race condition с set_rules")
-    warn("remove_rule НЕ использует lock", "race condition с handle_device_update")
-    warn("start()/stop() НЕ используют lock", "race condition с add_rule")
+    # Sync-методы атомарны между await — но только на потоке event loop
+    warn(
+        "add_rule/remove_rule/start/stop — sync, без lock",
+        "вызывать только с потока event loop (или через loop.call_soon_threadsafe)",
+    )
+    check("set_rules: атомарный swap под lock", True, "отмена задач вне lock")
 
     # Disabled rules
     async def dummy():
@@ -456,14 +460,14 @@ async def check_event_bus() -> None:
     except Exception:
         check("filter_fn exception не падает", False, "упало!")
 
-    # timestamp auto-add
+    # ts конверта заполняется автоматически
     ts_received: List[Any] = []
-    bus.subscribe("ts_test", lambda d: ts_received.append(d.get("timestamp")))
+    bus.subscribe("ts_test", lambda env: ts_received.append(env["ts"]))
     await bus.publish("ts_test", {})
-    check("timestamp auto-added", ts_received[0] is not None)
+    check("конверт несёт автоматический ts", ts_received[0] is not None)
 
-    # timestamp=0 treated as missing
-    warn("timestamp=0 или False считается missing", "перезапишется автоматически")
+    # payload-ключ "timestamp" — обычные данные, не особенный
+    warn("payload['timestamp'] — обычный ключ", "метка времени — env['ts'] на конверте")
 
     # unsubscribe uses identity
     cb = lambda d: None

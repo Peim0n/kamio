@@ -9,7 +9,7 @@ from .core.hot_reload import HotReloadManager
 from .core.rules import RuleEvent
 from .data_fields import State, Telemetry, config, event, state, telemetry
 from .device import Device, command, rule
-from .dsl import make_device_class, when
+from .dsl import make_device_class, make_field, when
 from .errors import (
     CommandNotFoundError,
     DeviceNotFoundError,
@@ -22,7 +22,7 @@ from .errors import (
 from .mcp_server import KamioTools
 from .plugins.base import Plugin
 
-__version__ = "1.0.1b2"
+__version__ = "1.2.0b"
 __all__ = [
     "KamioApp",
     "Device",
@@ -43,6 +43,7 @@ __all__ = [
     "CustomNodeManager",
     "HotReloadManager",
     "make_device_class",
+    "make_field",
     "when",
     "KamioError",
     "ValidationError",

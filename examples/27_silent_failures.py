@@ -415,11 +415,11 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
             # Падающий фильтр: KeyError
             return data["nonexistent_key"] > 0
 
-        async def subscriber_a(data: dict):
-            received.append({"a": data.get("value")})
+        async def subscriber_a(env: dict):
+            received.append({"a": env["data"].get("value")})
 
-        async def subscriber_b(data: dict):
-            received.append({"b": data.get("value")})
+        async def subscriber_b(env: dict):
+            received.append({"b": env["data"].get("value")})
 
         # subscriber_a с падающим фильтром
         bus.subscribe("test_event", subscriber_a, filter_fn=bad_filter)
@@ -522,8 +522,8 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
             len(errors_received), 1,
             "Событие hot_reload_error должно быть опубликовано"
         )
-        self.assertEqual(errors_received[0]["file_path"], "/fake/path.py")
-        self.assertIn("Handler crashed", errors_received[0]["error"])
+        self.assertEqual(errors_received[0]["data"]["file_path"], "/fake/path.py")
+        self.assertIn("Handler crashed", errors_received[0]["data"]["error"])
 
     # ======================================================================
     # 12. Plugin rule removal failure: warning, orphaned

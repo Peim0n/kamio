@@ -64,14 +64,18 @@ class BaseNode:
 
         The broadcast wildcard is shared by every node on the client.  When
         the client is managed by a :class:`KamioApp` (marked via
-        ``_kamio_broadcast_owned``) the app owns that subscription; a
+        ``kamio_broadcast_owned``) the app owns that subscription; a
         standalone node subscribes it itself so it still receives
         broadcasts.
         """
         own = f"{topics.BASE}/{self.device_id}/#"
-        if getattr(self.mqtt, "_kamio_broadcast_owned", False):
+        if self._broadcast_owned():
             return [own]
         return [own, self._broadcast_topic()]
+
+    def _broadcast_owned(self) -> bool:
+        """True when the app owns the shared broadcast subscription."""
+        return bool(getattr(self.mqtt, "kamio_broadcast_owned", False))
 
     async def _subscribe_to_topics(self) -> None:
         """Subscribe the own (and possibly broadcast) topics; raise on error.
@@ -81,7 +85,6 @@ class BaseNode:
         of running with a partial subscription.
         """
         topics_to_sub = self._topics_to_subscribe()
-        self._owns_broadcast = self._broadcast_topic() in topics_to_sub
 
         node_logger = getattr(self, "logger", logger)
         subscribed: list = []
@@ -105,16 +108,19 @@ class BaseNode:
                 except Exception:
                     pass
             raise first_error
+        # Record ownership only after the broadcast subscribe *succeeded* —
+        # setting it upfront would leave a stale flag on a retried start.
+        self._owns_broadcast = self._broadcast_topic() in subscribed
 
     async def _wait_suback(self, mid) -> None:
         """Wait for SUBACK if the client exposes the Kamio ACK adapter."""
-        waiter = getattr(self.mqtt, "_kamio_wait_for_suback", None)
+        waiter = getattr(self.mqtt, "kamio_wait_for_suback", None)
         if waiter is not None:
             await waiter(mid)
 
     async def _wait_unsuback(self, mid) -> None:
         """Wait for UNSUBACK if the client exposes the Kamio ACK adapter."""
-        waiter = getattr(self.mqtt, "_kamio_wait_for_unsuback", None)
+        waiter = getattr(self.mqtt, "kamio_wait_for_unsuback", None)
         if waiter is not None:
             await waiter(mid)
 
@@ -207,7 +213,12 @@ class BaseNode:
             return
 
         try:
-            task = loop.create_task(self._handle_envelope(copy.copy(env)))
+            coro = self._handle_envelope(copy.copy(env))
+            try:
+                task = loop.create_task(coro)
+            except RuntimeError:
+                coro.close()
+                raise
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         except RuntimeError as e:

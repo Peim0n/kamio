@@ -5,10 +5,10 @@ from typing import Any, Dict, Iterable, Optional, Union
 
 try:
     import serial
-except ImportError:
+except ImportError:  # pragma: no cover - depends on whether pyserial is installed
     serial = None
 
-from .base import BYTE_TRANSPORT_COMMANDS, BaseDriver, require_payload
+from .base import BYTE_TRANSPORT_COMMANDS, BaseDriver, DriverResult, require_payload
 
 
 def _readline_bounded(ser, limit: int) -> bytes:
@@ -111,7 +111,7 @@ class SerialDriver(BaseDriver):
         if payload is None:
             raise NotImplementedError("SerialDriver.read requires params['payload']")
         response = await self._transact(_encode(payload), wait_response=True)
-        return {"status": "ok", "field": field_name, "response": response}
+        return DriverResult(status="ok", field=field_name, response=response)
 
     async def execute(self, command_name: str, params: dict) -> dict:
         """Transport commands: ``send`` (write) / ``request`` (write + read one line).
@@ -121,9 +121,9 @@ class SerialDriver(BaseDriver):
         payload = _encode(require_payload(params, command_name))
         if command_name == "send":
             await self._transact(payload, wait_response=False)
-            return {"status": "ok", "command": "send"}
+            return DriverResult(status="ok", command="send")
         response = await self._transact(payload, wait_response=True)
-        return {"status": "ok", "command": "request", "response": response}
+        return DriverResult(status="ok", command="request", response=response)
 
     async def _transact(self, payload: bytes, wait_response: bool) -> str:
         """Write ``payload`` (if non-empty) and optionally read one bounded line."""

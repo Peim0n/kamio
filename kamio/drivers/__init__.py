@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .base import BaseDriver
+from .base import BaseDriver, DriverResult
 from .gpio import GPIOChipDriver
 from .http import HTTPDeviceDriver
 from .mock import MockHardwareDriver
@@ -11,6 +11,7 @@ from .udp import UDPDriver
 
 __all__ = [
     "BaseDriver",
+    "DriverResult",
     "MockHardwareDriver",
     "GPIOChipDriver",
     "TelnetDriver",
