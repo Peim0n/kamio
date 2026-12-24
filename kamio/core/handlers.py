@@ -199,7 +199,10 @@ class DeviceHandler:
         app = self.device.attached_app
         if app is not None:
             if env.source == self.node.device_id:
-                await app.rules.handle_device_update(env.source, env.data)
+                # publish_telemetry already fired the rules locally — the
+                # remembered cind marks this envelope as our own echo.
+                if not self.device.consume_own_echo(env.cind):
+                    await app.rules.handle_device_update(env.source, env.data)
             else:
                 self.logger.debug(
                     f"Telemetry from '{env.source}' skipped rule-trigger "

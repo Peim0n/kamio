@@ -288,6 +288,7 @@ class ServerNode(BaseNode):
         state_manager: Optional[StateManager] = None,
         command_manager: Optional[CommandManager] = None,
         device_id: Optional[str] = None,
+        remote_update_handler: Optional[Callable[[Envelope], Coroutine[Any, Any, None]]] = None,
     ):
         """Initialize the server node.
 
@@ -296,10 +297,32 @@ class ServerNode(BaseNode):
             state_manager: Optional StateManager for state synchronization.
             command_manager: Optional CommandManager for RPC command tracking.
             device_id: Optional device id; defaults to the server id.
+            remote_update_handler: Optional coroutine receiving DEVICE_STATE /
+                DEVICE_TELEMETRY envelopes from *watched* remote devices
+                (see :meth:`watch_device_id`).  Used by the app to feed
+                remote updates into the rules engine.
         """
         super().__init__(device_id or SERVER_ID, mqtt_client)
         self.state_manager = state_manager
         self.command_manager = command_manager
+        self.remote_update_handler = remote_update_handler
+        # Device ids this node additionally accepts: remote devices the app
+        # watches via app.watch_device() / watch= rules.
+        self._watched_device_ids: set = set()
+
+    def watch_device_id(self, device_id: str) -> None:
+        """Start accepting envelopes addressed to ``device_id``'s topic space."""
+        self._watched_device_ids.add(device_id)
+
+    def unwatch_device_id(self, device_id: str) -> None:
+        """Stop accepting envelopes for ``device_id``."""
+        self._watched_device_ids.discard(device_id)
+
+    def accepts(self, dev_id: Optional[str]) -> bool:
+        """Accept own/broadcast ids plus explicitly watched remote devices."""
+        if not (self._is_running and self._loop is not None):
+            return False
+        return super().accepts(dev_id) or dev_id in self._watched_device_ids
 
     async def _handle_envelope(self, env: Envelope):
         """Route server-side messages to state or command managers."""
@@ -307,6 +330,14 @@ class ServerNode(BaseNode):
             await self.state_manager.handle_incoming(env)
             if env.type == EnvelopeType.DEVICE_TELEMETRY:
                 self.state_manager.update_state(env.source, env.data)
+
+        # Updates from watched remote devices — mirrored above, forwarded
+        # here so the rules engine can react to them.
+        if self.remote_update_handler is not None and env.type in (
+            EnvelopeType.DEVICE_STATE,
+            EnvelopeType.DEVICE_TELEMETRY,
+        ):
+            await self.remote_update_handler(env)
 
         if self.command_manager and env.type == EnvelopeType.COMMAND_ACK:
             if self.command_manager.handle_ack(env):
