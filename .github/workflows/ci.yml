@@ -83,12 +83,12 @@ jobs:
 
   compat:
     # gmqtt compatibility matrix: minimum and maximum versions allowed by
-    # the pyproject pin (gmqtt>=0.8,<0.9) across boundary Python versions.
+    # the pyproject pin (gmqtt>=0.8,<0.11) across boundary Python versions.
     runs-on: ubuntu-latest
     strategy:
       matrix:
         python-version: ["3.10", "3.13"]
-        gmqtt: ["gmqtt==0.8.0", "gmqtt<0.9"]
+        gmqtt: ["gmqtt==0.8.0", "gmqtt==0.10.0"]
 
     steps:
       - uses: actions/checkout@v4
