@@ -521,14 +521,19 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
             )
             return changes
 
-        env = Envelope.state(source=node.device_id, data=changes)
-        self._echo_cache.remember(env.cind)
-        await node.publish(env, retain=True)
+        # Local consequences run *before* the network publish: on embedded
+        # devices the in-process reaction (state mirroring, automation
+        # rules) must not depend on broker liveness.  A publish failure
+        # still propagates to the caller — after the local work is done.
         if self._on_state_changed is not None:
             for name, value in changes.items():
                 await self._on_state_changed(node.device_id, name, old_values[name], value)
         if self._on_rules_trigger is not None:
             await self._on_rules_trigger(node.device_id, changes)
+
+        env = Envelope.state(source=node.device_id, data=changes)
+        self._echo_cache.remember(env.cind)
+        await node.publish(env, retain=True)
         return changes
 
     async def handle_state(self, data: dict) -> dict:
@@ -789,7 +794,15 @@ class Device(TaskManagerMixin, metaclass=DeviceMeta):
         if self.node is None:
             self.logger.warning("Cannot publish telemetry without a node; applied locally only.")
             return
-        await self._safe_publish(Envelope.telemetry(source=self.node.device_id, data=valid))
+        env = Envelope.telemetry(source=self.node.device_id, data=valid)
+        # The cind marks our own echo so _handle_telemetry does not fire
+        # the rules a second time when the broker loops the sample back.
+        self._echo_cache.remember(env.cind)
+        await self._safe_publish(env)
+        # Telemetry triggers rules locally — same contract as state —
+        # without waiting for the broker round-trip.
+        if self._on_rules_trigger is not None:
+            await self._on_rules_trigger(self.node.device_id, valid)
 
     async def _safe_publish(self, env: Envelope):
         if not self.node:

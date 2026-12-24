@@ -4,6 +4,8 @@ import inspect
 import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Type
 
+from kamio.core import topics as mqtt_topics
+from kamio.core.envelope import Envelope
 from kamio.core.handlers import DeviceHandler
 from kamio.core.mqtt_nodes import DeviceNode, ServerNode
 from kamio.device import Device
@@ -315,3 +317,90 @@ class DeviceRegistryMixin:
 
         result: Device = await self.create_device(device_id, device_type, **kwargs)
         return result
+
+    def watch_device(self: Any, device_id: str) -> None:
+        """Subscribe to a remote device's topic space.
+
+        Remote ``DEVICE_STATE`` / ``DEVICE_TELEMETRY`` envelopes then reach
+        this app's ``ServerNode``: they are mirrored into the StateManager
+        (visible via :meth:`get_state`) and trigger ``watch=`` rules.
+        Local devices need no watching — their updates already trigger
+        rules through the local path.  Called automatically by
+        :meth:`add_rule` for non-local ``watch=`` ids.
+
+        Args:
+            device_id: Remote device identifier to watch.
+        """
+        self._watch_remote(device_id)
+        # A manual watch survives rule removal — mark it even when the id
+        # was already watched through a watch= rule.
+        if device_id in self._watched_remote_ids:
+            self._manual_watched_ids.add(device_id)
+
+    def _watch_remote(self: Any, device_id: str) -> bool:
+        """Subscribe to ``device_id``'s topic space; return True if newly added."""
+        if device_id in self._watched_remote_ids:
+            return False
+        if self.registry.get_instance(device_id) is not None:
+            logger.debug(
+                f"watch_device: '{device_id}' is a local device — already watched locally"
+            )
+            return False
+        self._watched_remote_ids.add(device_id)
+        self.server_node.watch_device_id(device_id)
+        self._subscribe_remote(device_id)
+        return True
+
+    def unwatch_device(self: Any, device_id: str) -> None:
+        """Stop watching a remote device (undo :meth:`watch_device`).
+
+        Has no effect while ``watch=`` rules still reference the id —
+        the subscription is released when the last such rule is removed.
+
+        Args:
+            device_id: Remote device identifier previously watched.
+        """
+        self._manual_watched_ids.discard(device_id)
+        self._release_remote_watch(device_id)
+
+    def _release_remote_watch(self: Any, device_id: str) -> None:
+        """Drop the remote subscription unless rules still need it."""
+        if device_id in self._manual_watched_ids:
+            return
+        if device_id in self._rule_watched_device_ids():
+            return
+        if device_id not in self._watched_remote_ids:
+            return
+        self._watched_remote_ids.discard(device_id)
+        self.server_node.unwatch_device_id(device_id)
+        self._unsubscribe_remote(device_id)
+
+    def _subscribe_remote(self: Any, device_id: str) -> None:
+        if self.mqtt_client is not None and self._is_running:
+            mid = self.mqtt_client.subscribe(f"{mqtt_topics.BASE}/{device_id}/#", qos=1)
+            waiter = getattr(self.mqtt_client, "kamio_wait_for_suback", None)
+            if waiter is not None:
+                self._schedule_when_running(waiter(mid))
+
+    def _unsubscribe_remote(self: Any, device_id: str) -> None:
+        if self.mqtt_client is not None and self._is_running:
+            mid = self.mqtt_client.unsubscribe(f"{mqtt_topics.BASE}/{device_id}/#")
+            waiter = getattr(self.mqtt_client, "kamio_wait_for_unsuback", None)
+            if waiter is not None:
+                self._schedule_when_running(waiter(mid))
+
+    async def _on_remote_device_update(self: Any, env: Envelope) -> None:
+        """Feed updates from watched remote devices into the rules engine.
+
+        Local devices are skipped — their updates already trigger rules
+        via set_state()/handle_state, so forwarding them here would run
+        every matching rule twice.
+        """
+        if env.source in self.registry.instances:
+            return
+        # Only watched remote devices feed the rules engine.  This skips
+        # our own outbound set_state echoes (source = server id) and
+        # unwatched remotes pushing into our mailbox or broadcast.
+        if env.source not in self._watched_remote_ids:
+            return
+        await self.rules.handle_device_update(env.source, env.data)

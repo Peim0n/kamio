@@ -169,10 +169,23 @@ class RuleRegistryMixin:
             condition=condition,
         )
         self.rules.add_rule(rule_obj)
+        # Auto-watch remote devices referenced by watch= so their updates
+        # actually reach this app's rule engine.  Rule-driven watches are
+        # not "manual" — remove_rule releases them via _release_remote_watch.
+        if self.registry is not None:
+            for watched_id in watch or {}:
+                self._watch_remote(watched_id)
         self._audit("add_rule", rule=getattr(func, "__name__", str(func)))
         self._schedule_when_running(self.hooks.trigger("on_rule_added", rule_obj))
         self._schedule_when_running(self.event_bus.publish("rule_added", {"rule": rule_obj}))
         return func
+
+    def _rule_watched_device_ids(self: Any) -> set:
+        """Remote ids that watch= rules currently depend on."""
+        ids = set()
+        for rule_obj in self.rules.rules:
+            ids.update(rule_obj.watch or {})
+        return ids
 
     def _validate_watch(self: Any, func: Callable, watch: Dict[str, List[str]]) -> None:
         """Validate a ``watch`` map against currently registered devices.
@@ -269,5 +282,8 @@ class RuleRegistryMixin:
             return
         await self.hooks.trigger("on_rule_removed", target)
         self.rules.remove_rule(target)
+        # Release remote watches that this rule may have been keeping alive.
+        for watched_id in target.watch or {}:
+            self._release_remote_watch(watched_id)
         self._audit("remove_rule", rule=getattr(func, "__name__", str(func)))
         self._schedule_when_running(self.event_bus.publish("rule_removed", {"rule": target}))
