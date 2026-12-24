@@ -15,7 +15,8 @@ MQTT-слой kamio построен на gmqtt и имеет множество
       2. Early ACK eviction: удаляется по ОДНОЙ записи за ACK (while len > limit).
          При массовом subscribe это O(n) на каждый ACK.
       3. disconnect() НЕ очищает _sub_acks / _subed_mids / _unsub_acks / _unsubed_mids.
-         Утечка памяти при многократном reconnect.
+         Waiter-Event'ы остаются и истекают по таймауту; пул mid gmqtt при этом
+         автоматически освобождается через note_connected().
       4. _resolve_ack — staticmethod, НЕ потокобезопасный.  dict.pop и
          dict.__setitem__ атомарны в CPython (GIL), но не гарантированы.
 
@@ -191,13 +192,13 @@ async def demo_disconnect_no_ack_cleanup():
     # НЕ очищает _sub_acks, _subed_mids, _unsub_acks, _unsubed_mids
     await mqtt.disconnect()
 
-    # Утечка: словари НЕ очищены
+    # Waiter-Event'ы НЕ очищены (они разрешаются по таймауту)
     assert len(mqtt._subed_mids) == 1, "subed_mids не очищен после disconnect"
     assert len(mqtt._unsubed_mids) == 1, "unsubed_mids не очищен после disconnect"
     assert len(mqtt._sub_acks) == 1, "sub_acks не очищен после disconnect"
     assert len(mqtt._unsub_acks) == 1, "unsub_acks не очищен после disconnect"
     print("  disconnect() НЕ очистил _sub_acks, _subed_mids, _unsub_acks, _unsubed_mids")
-    print("  УТЕЧКА ПАМЯТИ: при многократном reconnect данные накапливаются")
+    print("  ПРИМЕЧАНИЕ: пул packet-id gmqtt при этом освобождается в note_connected()")
 
     # ПРАВИЛЬНЫЙ ПОДХОД: очищать вручную
     mqtt._sub_acks.clear()
@@ -252,11 +253,11 @@ async def demo_resolve_ack_not_thread_safe():
 
 
 # ============================================================================
-# 4. gmqtt private methods monkey-patched
+# 4. gmqtt client wiring (public API + kamio adapter attrs)
 # ============================================================================
 
 
-async def demo_gmqtt_monkey_patching():
+async def demo_gmqtt_client_wiring():
     """MqttConnection настраивает gmqtt.Client через публичный API + адаптер."""
     print("\n--- 4. gmqtt public API + kamio adapter attrs ---")
 
@@ -777,7 +778,7 @@ async def main():
     await demo_ack_cache_limit()
     await demo_disconnect_no_ack_cleanup()
     await demo_resolve_ack_not_thread_safe()
-    await demo_gmqtt_monkey_patching()
+    await demo_gmqtt_client_wiring()
     await demo_reconnect_zero_unlimited()
     await demo_empty_client_id()
     await demo_start_silent_if_running()

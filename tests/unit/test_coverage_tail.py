@@ -329,6 +329,38 @@ class TestEnvelope:
         assert env is not None
         assert env.type is EnvelopeType.UNKNOWN
 
+    def test_flat_payload_with_extra_keys_stays_unknown(self):
+        """A dict carrying a "method" field next to other data (telemetry,
+        config, arbitrary JSON) must NOT be promoted to a command — the
+        flat-command heuristic only applies to the exact command shape."""
+        from kamio.core.envelope import Envelope, EnvelopeType
+
+        env = Envelope.from_dict({"source": "x", "method": "reboot", "temp": 21})
+        assert env is not None
+        assert env.type is EnvelopeType.UNKNOWN
+
+    def test_flat_payload_non_str_method_stays_unknown(self):
+        from kamio.core.envelope import Envelope, EnvelopeType
+
+        env = Envelope.from_dict({"method": 5})
+        assert env is not None
+        assert env.type is EnvelopeType.UNKNOWN
+
+    def test_flat_payload_non_dict_params_stays_unknown(self):
+        from kamio.core.envelope import Envelope, EnvelopeType
+
+        env = Envelope.from_dict({"method": "set_power", "params": "abc"})
+        assert env is not None
+        assert env.type is EnvelopeType.UNKNOWN
+
+    def test_flat_payload_without_params_gets_empty_dict(self):
+        from kamio.core.envelope import Envelope, EnvelopeType
+
+        env = Envelope.from_dict({"source": "ha", "method": "toggle"})
+        assert env is not None
+        assert env.type is EnvelopeType.SERVER_COMMAND
+        assert env.data == {"method": "toggle", "params": {}}
+
 
 # ------------------------------------------------------------------
 # App-level edges

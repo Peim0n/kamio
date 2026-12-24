@@ -461,7 +461,7 @@ async def demo_disable_ha_discovery(app):
     После отключения:
     - Новые устройства не анонсируются в HA
     - Удаление устройств не очищает discovery-записи
-    - app.ha_discovery устанавливается в None
+    - app.ha_discovery отключается (флаг), экземпляр сохраняется
     """
     logger.info("\n=== Демонстрация: disable_ha_discovery ===")
 
@@ -482,7 +482,7 @@ async def demo_disable_ha_discovery(app):
     logger.info("Включаем снова для демонстрации...")
     app.enable_ha_discovery(prefix="homeassistant")
     logger.info(f"HA Discovery после повторного включения: {app.ha_discovery is not None}")
-    logger.info("  → при следующем start() все устройства будут анонсированы")
+    logger.info("  → все существующие устройства анонсированы сразу")
 
     # Окончательно отключаем
     app.disable_ha_discovery()

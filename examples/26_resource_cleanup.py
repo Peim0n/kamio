@@ -666,6 +666,8 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         Готча: после disconnect, pending ACK-словари остаются. Если
         произойдёт reconnect, старые Event'ы останутся в словарях,
         но они никогда не будут разрешены (новые SUBACK получат новые mid).
+        Пул packet-id gmqtt при этом автоматически освобождается
+        в note_connected().
         """
         from kamio.core.mqtt_connection import MqttConnection
 

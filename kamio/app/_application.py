@@ -75,7 +75,7 @@ class KamioApp(
 
         @app.rule(device=MyLight, fields=["power"])
         async def on_power(event, app):
-            print(event.data["power"])
+            print(event.get("power"))
 
         async def main():
             await app.add_device("light_1", MyLight)

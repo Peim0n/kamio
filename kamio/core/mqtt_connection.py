@@ -199,11 +199,28 @@ class MqttConnection:
         are safe to free.
         """
         handler = getattr(self.client, "_package_handler", None)
-        generator = getattr(handler, "id_generator", None)
+        generator = getattr(handler, "id_generator", None) or getattr(
+            handler, "_id_generator", None
+        )
         used = getattr(generator, "_used_ids", None)
-        if isinstance(used, set) and used:
-            logger.debug("freeing %d stale MQTT packet id(s)", len(used))
-            used.clear()
+        if not (isinstance(used, set) and used):
+            return
+        # With clean_session=False gmqtt replays queued QoS1 packets reusing
+        # their original mids; freeing ids that are still queued for resend
+        # would let next_id() hand out a mid that is already in flight.
+        # ``is_empty`` is a property on stock gmqtt storage and may be a
+        # method on custom implementations — accept both.
+        storage = getattr(self.client, "_persistent_storage", None)
+        is_empty = getattr(storage, "is_empty", True)
+        if callable(is_empty):
+            is_empty = is_empty()
+        if is_empty is False:
+            logger.debug(
+                "keeping %d stale MQTT packet id(s): QoS resend queue not empty", len(used)
+            )
+            return
+        logger.debug("freeing %d stale MQTT packet id(s)", len(used))
+        used.clear()
 
     def note_disconnected(self) -> None:
         """Double the reconnect delay, capped at ``reconnect_max_delay``."""

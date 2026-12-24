@@ -12,6 +12,11 @@ logger = logging.getLogger("Kamio.envelope")
 
 SERVER_ID = "0"
 
+# Keys allowed in a "flat" command payload (no envelope wrapper) that
+# `Envelope.from_dict` may promote to SERVER_COMMAND — anything carrying
+# other keys stays UNKNOWN so ordinary field dicts can't be misrouted.
+_FLAT_COMMAND_KEYS = frozenset({"source", "target", "method", "params", "ts", "meta", "cind"})
+
 
 class EnvelopeType(str, Enum):
     """MQTT message envelope types."""
@@ -138,11 +143,17 @@ class Envelope:
         except ValueError:
             env_type = EnvelopeType.UNKNOWN
 
-        if env_type is EnvelopeType.UNKNOWN and isinstance(d.get("method"), str):
+        if (
+            env_type is EnvelopeType.UNKNOWN
+            and isinstance(d.get("method"), str)
+            and set(d) <= _FLAT_COMMAND_KEYS
+            and (d.get("params") is None or isinstance(d["params"], dict))
+        ):
             # Flat command payloads — e.g. the ones Kamio's own HA discovery
             # emits for payload_on/off/command_template — carry
             # {"source", "method", "params"} with no wrapper "type" and would
-            # otherwise be dropped as UNKNOWN.
+            # otherwise be dropped as UNKNOWN.  The key whitelist guards
+            # telemetry/state payloads that happen to carry a "method" field.
             d = {**d, "data": {"method": d["method"], "params": d.get("params") or {}}}
             env_type = EnvelopeType.SERVER_COMMAND
 

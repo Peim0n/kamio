@@ -678,6 +678,28 @@ def test_mqtt_connection_frees_stale_mids_on_connect():
     assert not generator._used_ids
 
 
+def test_mqtt_connection_keeps_mids_while_qos_resend_queue_pending():
+    """With clean_session=False gmqtt replays queued QoS1 packets reusing
+    their original mids — freeing the pool while that queue is non-empty
+    would let next_id() reallocate an in-flight mid."""
+    from kamio.core.mqtt_connection import MqttConnection
+
+    conn = MqttConnection(
+        broker_uri="mqtt://localhost:1883",
+        client_id="rc-mids-resend",
+        reconnect_min_delay=1.0,
+        reconnect_max_delay=5.0,
+    )
+    generator = conn.client._package_handler.id_generator
+    generator._used_ids.update({5, 7, 9})
+    conn.client._persistent_storage.push_message(9, b"raw")
+    conn.note_connected()
+    assert generator._used_ids == {5, 7, 9}
+    conn.client._persistent_storage.clear()
+    conn.note_connected()
+    assert not generator._used_ids
+
+
 @pytest.mark.asyncio
 async def test_mqtt_connection_wait_for_suback_early():
     from kamio.core.mqtt_connection import MqttConnection
