@@ -338,9 +338,7 @@ class DeviceRegistryMixin:
         if device_id in self._watched_remote_ids:
             return False
         if self.registry.get_instance(device_id) is not None:
-            logger.debug(
-                f"watch_device: '{device_id}' is a local device — already watched locally"
-            )
+            logger.debug(f"watch_device: '{device_id}' is a local device — already watched locally")
             return False
         self._watched_remote_ids.add(device_id)
         self.server_node.watch_device_id(device_id)

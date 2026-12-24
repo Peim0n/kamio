@@ -182,7 +182,7 @@ class RuleRegistryMixin:
 
     def _rule_watched_device_ids(self: Any) -> set:
         """Remote ids that watch= rules currently depend on."""
-        ids = set()
+        ids: set = set()
         for rule_obj in self.rules.rules:
             ids.update(rule_obj.watch or {})
         return ids
