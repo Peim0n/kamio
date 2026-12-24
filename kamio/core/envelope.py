@@ -138,6 +138,14 @@ class Envelope:
         except ValueError:
             env_type = EnvelopeType.UNKNOWN
 
+        if env_type is EnvelopeType.UNKNOWN and isinstance(d.get("method"), str):
+            # Flat command payloads — e.g. the ones Kamio's own HA discovery
+            # emits for payload_on/off/command_template — carry
+            # {"source", "method", "params"} with no wrapper "type" and would
+            # otherwise be dropped as UNKNOWN.
+            d = {**d, "data": {"method": d["method"], "params": d.get("params") or {}}}
+            env_type = EnvelopeType.SERVER_COMMAND
+
         try:
             target = d.get("target")
             raw_data = d.get("data")

@@ -275,7 +275,14 @@ class MqttDispatchMixin:
                 if not node.accepts(device_id):
                     continue
                 if not decoded:
-                    env = Envelope.from_json(payload)
+                    # Only envelope topics carry JSON. Retained plain-text
+                    # payloads (e.g. availability "online") are for external
+                    # consumers and would just spam JSON decode errors.
+                    env = (
+                        Envelope.from_json(payload)
+                        if msg_type in mqtt_topics.ENVELOPE_MSG_TYPES
+                        else None
+                    )
                     decoded = True
                 node.dispatch_envelope(topic, msg_type, env)
         except Exception as e:

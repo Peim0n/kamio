@@ -1430,6 +1430,27 @@ class TestMqttNodes:
             await node.publish_raw("t/1", b"{}")
         assert any("weird publish" in r.message for r in caplog.records)
 
+    def test_dispatch_plain_text_availability_not_decoded(self, caplog):
+        # Retained "online"/"offline" availability markers are plain text —
+        # they must not hit the Envelope JSON decoder (regression: every
+        # connect used to spam "JSON/Encoding error").
+        node = BaseNode("n1", MagicMock())
+        node._is_running = True
+        node._loop = MagicMock()
+        spy = MagicMock()
+        node.dispatch_envelope = spy
+        with caplog.at_level(logging.ERROR):
+            node.dispatch("Kamio/v1/n1/availability", b"online")
+        spy.assert_called_once_with("Kamio/v1/n1/availability", "availability", None)
+        assert not caplog.records
+
+        caplog.clear()
+        spy.reset_mock()
+        # Real envelope topics still reach the decoder and log bad JSON.
+        node.dispatch("Kamio/v1/n1/dt", b"garbage{")
+        spy.assert_called_once_with("Kamio/v1/n1/dt", "dt", None)
+        assert any(r.levelno >= logging.ERROR for r in caplog.records)
+
 
 # ---------------------------------------------------------------------------
 # config.py — oversized file, settings property, nested env overlay

@@ -103,8 +103,14 @@ class HADiscovery:
                     )
 
             # retain=True so HA rediscovers after a restart without waiting.
+            # qos=0: discovery bursts announce many fields at once; brokers
+            # with a small receive_maximum (mosquitto defaults to 20) run out
+            # of packet ids and silently drop QoS>0 publishes. QoS0 allocates
+            # no mid and is still stored as retained.
             try:
-                await device.node.publish_raw(topic, json.dumps(payload).encode(), retain=True)
+                await device.node.publish_raw(
+                    topic, json.dumps(payload).encode(), qos=0, retain=True
+                )
                 logger.info(f"Announced {name} to HA at {topic}")
             except Exception as e:
                 logger.warning(f"Failed to announce {name} to HA at {topic}: {e}")
@@ -112,7 +118,9 @@ class HADiscovery:
         # Mark the device available — retained so HA sees the device online
         # even when it restarted before this announcement.
         try:
-            await device.node.publish_raw(availability_topic, b"online", retain=True)
+            await device.node.publish_raw(
+                availability_topic, b"online", qos=0, retain=True
+            )
         except Exception as e:
             logger.warning(f"Failed to publish availability for {device_id}: {e}")
 
@@ -131,7 +139,7 @@ class HADiscovery:
                 continue
             topic = f"{self.discovery_prefix}/{component}/{device_id}/{name}/config"
             try:
-                await device.node.publish_raw(topic, b"", retain=True)
+                await device.node.publish_raw(topic, b"", qos=0, retain=True)
                 logger.info(f"Cleared HA discovery for {name} at {topic}")
             except Exception as e:
                 logger.warning(f"Failed to clear HA discovery for {name}: {e}")
@@ -140,7 +148,7 @@ class HADiscovery:
         # stale "online" marker if the device is re-added later.
         try:
             await device.node.publish_raw(
-                self._availability_topic(device_id), b"offline", retain=True
+                self._availability_topic(device_id), b"offline", qos=0, retain=True
             )
         except Exception as e:
             logger.warning(f"Failed to publish offline availability for {device_id}: {e}")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import ssl
 from typing import Any, Optional
 from urllib.parse import urlparse
@@ -12,6 +13,8 @@ from kamio.errors import KamioTimeoutError
 #: Upper bound for the "early SUBACK/UNSUBACK" caches to prevent unbounded
 #: growth if many subscriptions are confirmed before their waiter is set up.
 _ACK_CACHE_LIMIT = 1024
+
+logger = logging.getLogger(__name__)
 
 
 class MqttConnection:
@@ -183,6 +186,24 @@ class MqttConnection:
     def note_connected(self) -> None:
         """Reset the reconnect delay after a successful (re)connect."""
         self.client.reconnect_delay = self._reconnect_min_delay
+        self._free_stale_mids()
+
+    def _free_stale_mids(self) -> None:
+        """Release gmqtt packet-ids leaked by a dropped connection.
+
+        In-flight mids never receive their ACK once the transport dies, so
+        they stay allocated in ``IdGenerator._used_ids`` forever.  After
+        enough reconnects (or one discovery burst that pushed the pool near
+        ``receive_maximum``) every QoS1 publish/subscribe silently fails.
+        Once a new connection is up those ACKs can never arrive, so the ids
+        are safe to free.
+        """
+        handler = getattr(self.client, "_package_handler", None)
+        generator = getattr(handler, "id_generator", None)
+        used = getattr(generator, "_used_ids", None)
+        if isinstance(used, set) and used:
+            logger.debug("freeing %d stale MQTT packet id(s)", len(used))
+            used.clear()
 
     def note_disconnected(self) -> None:
         """Double the reconnect delay, capped at ``reconnect_max_delay``."""

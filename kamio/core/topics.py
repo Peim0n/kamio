@@ -94,3 +94,12 @@ TOPIC_MAP: Dict[EnvelopeType, Callable[[str], str]] = {
 def get_topic_func(msg_type: EnvelopeType) -> Optional[Callable[[str], str]]:
     """Returns the topic builder function for a given message type."""
     return TOPIC_MAP.get(msg_type)
+
+
+# Topic suffixes that carry JSON Envelopes. Other suffixes — e.g.
+# "availability" — hold plain text for external consumers (Home Assistant
+# requires literal "online"/"offline"), so Envelope.from_json must not be
+# applied to them or it logs spurious decode errors.  Every EnvelopeType is
+# included — even ones without a TOPIC_MAP builder (se/dc/unknown) — so
+# envelopes published to those suffixes are still decoded.
+ENVELOPE_MSG_TYPES = frozenset(t.value for t in EnvelopeType)

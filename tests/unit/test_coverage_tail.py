@@ -312,6 +312,28 @@ class TestEnvelope:
         assert Envelope.from_json(None) is None
         assert Envelope.from_json(123) is None
 
+    def test_flat_command_payload_becomes_server_command(self):
+        """HA-style flat dicts {"source","method","params"} without a "type"
+        field are wrapped as SERVER_COMMAND instead of dropped as UNKNOWN —
+        Kamio's own discovery emits exactly this shape for payload_on/off."""
+        from kamio.core.envelope import Envelope, EnvelopeType
+
+        env = Envelope.from_dict(
+            {"source": "ha", "method": "set_power", "params": {"value": True}}
+        )
+        assert env is not None
+        assert env.type is EnvelopeType.SERVER_COMMAND
+        assert env.source == "ha"
+        assert env.data == {"method": "set_power", "params": {"value": True}}
+
+    def test_flat_payload_without_method_stays_unknown(self):
+        """A dict with neither "type" nor "method" is not a command."""
+        from kamio.core.envelope import Envelope, EnvelopeType
+
+        env = Envelope.from_dict({"source": "x", "foo": 1})
+        assert env is not None
+        assert env.type is EnvelopeType.UNKNOWN
+
 
 # ------------------------------------------------------------------
 # App-level edges

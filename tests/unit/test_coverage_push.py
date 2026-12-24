@@ -657,6 +657,27 @@ def test_mqtt_connection_reconnect_backoff():
     assert conn.client.reconnect_delay == 1.0
 
 
+def test_mqtt_connection_frees_stale_mids_on_connect():
+    """Packet ids leaked by a dropped connection are freed on reconnect.
+
+    In-flight mids never get their ACK after the transport dies and stay in
+    gmqtt's IdGenerator pool forever; note_connected() must release them or
+    the pool exhausts receive_maximum and QoS1 publishes silently fail.
+    """
+    from kamio.core.mqtt_connection import MqttConnection
+
+    conn = MqttConnection(
+        broker_uri="mqtt://localhost:1883",
+        client_id="rc-mids",
+        reconnect_min_delay=1.0,
+        reconnect_max_delay=5.0,
+    )
+    generator = conn.client._package_handler.id_generator
+    generator._used_ids.update({5, 7, 9})
+    conn.note_connected()
+    assert not generator._used_ids
+
+
 @pytest.mark.asyncio
 async def test_mqtt_connection_wait_for_suback_early():
     from kamio.core.mqtt_connection import MqttConnection
