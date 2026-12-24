@@ -290,7 +290,7 @@ class PluginLoader:
             if plugin_name in p.dependencies and name != plugin_name
         ]
         if dependents:
-            raise ValueError(f"Cannot unload plugin '{plugin_name}': " f"required by {dependents}")
+            raise ValueError(f"Cannot unload plugin '{plugin_name}': required by {dependents}")
 
         try:
             await plugin.on_unload(self.app)

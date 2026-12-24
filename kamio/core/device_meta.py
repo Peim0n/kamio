@@ -247,7 +247,7 @@ class DeviceMeta(type):
                 declared.validate(declared.default)
             except Exception as e:
                 logger.warning(
-                    f"Device {name!r}: default of field '{field_name}' " f"fails validation: {e}"
+                    f"Device {name!r}: default of field '{field_name}' fails validation: {e}"
                 )
 
         # Reset schema cache

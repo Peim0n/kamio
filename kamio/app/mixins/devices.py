@@ -79,7 +79,7 @@ class DeviceRegistryMixin:
                     )
                 except Exception as e:
                     logger.error(
-                        f"Failed to register rule '{rule_name}' on " f"{device_class.__name__}: {e}"
+                        f"Failed to register rule '{rule_name}' on {device_class.__name__}: {e}"
                     )
 
         logger.info(f"Registered device: {device_class.__name__}")
