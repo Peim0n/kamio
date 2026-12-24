@@ -1,48 +1,23 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
-from conftest import wait_until
 
-from kamio import Device, KamioApp, telemetry
+from kamio import Device, KamioApp, state, telemetry
 from kamio.core.envelope import Envelope, EnvelopeType
-from kamio.data_fields import parse_freq
 
 
 class Weather(Device):
-    temperature: float = telemetry(default=20.0, unit="°C", freq="0.01s")
-    humidity: float = telemetry(default=50.0, unit="%", freq="0.01s")
+    temperature: float = telemetry(default=20.0, unit="°C")
+    humidity: float = telemetry(default=50.0, unit="%")
 
 
-@pytest.mark.parametrize(
-    "value,expected",
-    [
-        ("5s", 5.0),
-        ("1m", 60.0),
-        ("100ms", 0.1),
-        ("2h", 7200.0),
-    ],
-)
-def test_parse_freq(value, expected):
-    assert parse_freq(value) == expected
-
-
-@pytest.mark.asyncio
-async def test_telemetry_methods_are_callable():
-    app = KamioApp()
-    device = await app.add_device("w", Weather)
-    assert hasattr(device, "start_telemetry")
-    await device.start_telemetry()
-
-
-@pytest.mark.asyncio
-async def test_telemetry_fields_have_freq_metadata():
-    fields = Weather.get_telemetry()
-    assert "temperature" in fields
-    assert "humidity" in fields
-    assert fields["temperature"].freq == "0.01s"
-    assert fields["temperature"].unit == "°C"
+class PushSensor(Device):
+    reading: int = telemetry(default=0)
+    active: bool = state(default=False, writable=False)
 
 
 @pytest.mark.asyncio
@@ -51,7 +26,7 @@ async def test_request_full_sync_exists():
     device = await app.add_device("w", Weather)
     # Should not raise and should sync all fields.
     await device.request_full_sync()
-    assert device.temperature == 20.0
+    assert device.temperature.get() == 20.0
 
 
 @pytest.mark.asyncio
@@ -75,91 +50,116 @@ async def test_publish_telemetry_publishes_dt_envelope(mock_mqtt):
 
 
 @pytest.mark.asyncio
-async def test_telemetry_scheduler_publishes_periodically(mock_mqtt):
-    """The telemetry scheduler publishes Kamio/v1/<id>/dt envelopes (SCAN-22)."""
+async def test_push_telemetry_publication_publishes_and_triggers_rules_without_scheduler(mock_mqtt):
     mock_mqtt.simulate_connect()
-    app = KamioApp(mqtt_broker=mock_mqtt, client_id="test-telemetry-sched")
-    await app.start()
-    device = await app.add_device("w", Weather)  # node start auto-starts telemetry
-    try:
-        assert await wait_until(
-            lambda: any(t == "Kamio/v1/w/dt" for t, *_ in mock_mqtt.published),
-            timeout=5.0,
-        ), "telemetry scheduler never published"
-        _, payload, _, _ = next(p for p in mock_mqtt.published if p[0] == "Kamio/v1/w/dt")
-        env = Envelope.from_json(payload)
-        assert env is not None
-        assert env.type == EnvelopeType.DEVICE_TELEMETRY
-        assert {"temperature", "humidity"} <= set(env.data)
-    finally:
-        await app.stop()
+    app = KamioApp(mqtt_broker=mock_mqtt)
+    received = asyncio.Event()
+    calls = []
 
+    @app.rule(device=PushSensor, fields=["reading"])
+    async def on_reading(event, app):
+        calls.append(event.data)
+        received.set()
 
-@pytest.mark.asyncio
-async def test_telemetry_min_freq_caps_fast_fields(mock_mqtt, monkeypatch, caplog):
-    """Fields faster than telemetry_min_freq are capped to the minimum (SCAN-22)."""
-    import logging
-
-    monkeypatch.setenv("KAMIO_TELEMETRY_MIN_FREQ", "5")
-    mock_mqtt.simulate_connect()
-    app = KamioApp(mqtt_broker=mock_mqtt, client_id="test-min-freq")
+    device = await app.add_device("push", PushSensor)
     await app.start()
     try:
-        with caplog.at_level(logging.WARNING):
-            device = await app.add_device("w", Weather)
+        assert not device._bg_tasks
+        await device.reading.publish(9)
+        await asyncio.wait_for(received.wait(), timeout=1)
 
-        # The 0.01s fields are capped to 5s -> one scheduler task named
-        # "telemetry_5.0", and the cap is logged.
-        telem_tasks = [t for t in device._bg_tasks if t.get_name().startswith("telemetry_")]
-        assert [t.get_name() for t in telem_tasks] == ["telemetry_5.0"]
-        assert "Capping to 5.0s" in caplog.text
-
-        # Nothing may be published yet — the capped interval has not elapsed.
-        for _ in range(10):
-            await asyncio.sleep(0)
-        assert not any(t == "Kamio/v1/w/dt" for t, *_ in mock_mqtt.published)
-    finally:
-        await app.stop()
-
-
-@pytest.mark.asyncio
-async def test_telemetry_tasks_cancelled_on_stop(mock_mqtt):
-    """Stopping the app cancels the telemetry_* scheduler tasks (SCAN-22)."""
-    mock_mqtt.simulate_connect()
-    app = KamioApp(mqtt_broker=mock_mqtt, client_id="test-telemetry-stop")
-    await app.start()
-    device = await app.add_device("w", Weather)
-
-    telem_tasks = [t for t in device._bg_tasks if t.get_name().startswith("telemetry_")]
-    assert telem_tasks, "telemetry scheduler tasks were not started"
-
-    await app.stop()
-
-    assert all(t.done() for t in telem_tasks)
-    assert not [t for t in device._bg_tasks if t.get_name().startswith("telemetry_")]
-
-
-@pytest.mark.asyncio
-async def test_start_telemetry_ignores_finished_tasks(mock_mqtt):
-    """A completed telemetry_* task lingering in _bg_tasks (its discard
-    callback has not run yet) must not block a fresh telemetry start —
-    e.g. right after reinitialize()."""
-    mock_mqtt.simulate_connect()
-    app = KamioApp(mqtt_broker=mock_mqtt, client_id="tel-restart")
-    await app.start()
-    try:
-        device = await app.add_device("w", Weather)
-        await device.cancel_all_tasks()
-
-        # Inject a stale, already-finished task with a telemetry_ name.
-        stale = asyncio.create_task(asyncio.sleep(0), name="telemetry_stale")
-        await stale
-        device._bg_tasks.add(stale)
-
-        await device.start_telemetry()
-        active = [
-            t for t in device._bg_tasks if t.get_name().startswith("telemetry_") and not t.done()
+        assert calls == [{"push": {"reading": 9}}]
+        published = [
+            Envelope.from_json(payload).data
+            for topic, payload, *_ in mock_mqtt.published
+            if topic == "Kamio/v1/push/dt"
         ]
-        assert active, "telemetry scheduler was not restarted"
+        assert published == [{"reading": 9}]
     finally:
         await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_disabled_telemetry_publication_is_local_and_silent(caplog):
+    device = PushSensor()
+    device.enable_telemetry = False
+    await device.reading.publish(1)
+    assert device.reading.get() == 1
+    assert not caplog.records
+
+    device.node = SimpleNamespace(device_id="push", publish=AsyncMock())
+    await device.reading.publish(2)
+    assert device.reading.get() == 2
+    assert not device._bg_tasks
+    device.node.publish.assert_not_called()
+
+    await device.publish_telemetry({"reading": device.reading.get()})
+    device.node.publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [None, float("nan")])
+async def test_invalid_telemetry_publication_is_not_published(invalid):
+    device = Weather()
+    device.node = SimpleNamespace(device_id="weather", publish=AsyncMock())
+
+    await device.temperature.publish(invalid)
+    assert device.temperature.get() is invalid
+    assert not device._bg_tasks
+    device.node.publish.assert_not_called()
+
+    await device.temperature.publish(21.5)
+    device.node.publish.assert_awaited_once()
+    assert device.node.publish.await_args.args[0].data == {"temperature": 21.5}
+
+
+async def test_explicit_updates_warn_without_node(caplog):
+    device = PushSensor()
+    await device.active.set(False)
+    assert not caplog.records
+
+    await device.reading.publish(7)
+    await device.active.set(True)
+    assert device.reading.get() == 7
+    assert device.active.get()
+    assert not device._bg_tasks
+    assert [record.message for record in caplog.records] == [
+        "Cannot publish telemetry without a node; applied locally only.",
+        "Cannot publish state changes without a node; applied locally only.",
+    ]
+
+
+def test_device_echo_cache_warns_only_when_evicting(caplog):
+    device = PushSensor()
+    device._echo_cache._limit = 1
+    device._echo_cache.remember("first")
+    device._echo_cache.remember("first")
+    assert not caplog.records
+
+    device._echo_cache.remember("second")
+
+    assert not device.consume_own_echo("first")
+    assert device.consume_own_echo("second")
+    assert len(caplog.records) == 1
+    assert caplog.records[0].name == device.logger.name
+    assert "EchoCache limit (1) exceeded" in caplog.records[0].message
+
+
+def test_direct_assignment_explains_how_to_publish():
+    device = Weather()
+    with pytest.raises(AttributeError, match=r"await self\.temperature\.publish\(value\)"):
+        device.temperature = 10.0
+    assert device.temperature.get() == 20.0
+
+
+@pytest.mark.asyncio
+async def test_batch_telemetry_stores_values_and_sends_one_message():
+    device = Weather()
+    publish = AsyncMock()
+    device.node = SimpleNamespace(device_id="weather", publish=publish)
+
+    await device.publish_telemetry({"temperature": 23.0}, humidity=58.0)
+    await device.publish_telemetry()
+    assert device.get_telemetry_snapshot() == {"temperature": 23.0, "humidity": 58.0}
+    publish.assert_awaited_once()
+    assert publish.await_args.args[0].data == {"temperature": 23.0, "humidity": 58.0}

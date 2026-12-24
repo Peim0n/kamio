@@ -4,7 +4,7 @@ Comprehensive coverage tests for kamio/device.py.
 Targets every uncovered branch identified by the coverage report:
   - decorators (command/rule with and without args)
   - Device.app property (no app / re-attach warning)
-  - __setattr__ (publish path + coro.close on RuntimeError)
+  - State/Telemetry handles (set/publish paths, direct-assignment guard, echo cache)
   - on_init (driver connect failure)
   - on_start (node not running)
   - _start_keepalive (loop body, cancel, error, node-stopped break)
@@ -43,14 +43,14 @@ class FullDevice(Device):
     power: bool = state(default=False, writable=True)
     brightness: int = state(default=100, min=0, max=255, writable=True)
     mode: str = state(default="auto", choices=("auto", "manual"))
-    temperature: float = telemetry(default=20.0, unit="C", freq="5s")
+    temperature: float = telemetry(default=20.0, unit="C")
     host: str = config(default="localhost")
     button: str = event(description="Button press")
 
     @command
     async def toggle(self):
-        self.power = not self.power
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        return {"power": self.power.get()}
 
     @command
     def sync_cmd(self, x: int = 0):
@@ -144,49 +144,37 @@ def test_device_app_re_attach_warning(caplog):
 
 
 # ---------------------------------------------------------------------------
-# __setattr__ publish path + coro.close on RuntimeError
+# Explicit state publication
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_setattr_state_publishes_when_loop_available():
-    """Setting a state field with a running loop should create a publish task."""
+async def test_state_handle_state_publishes_when_loop_available():
+    """Awaiting a state write publishes the retained envelope."""
     d = FullDevice()
     d.node = MagicMock()
     d.node.publish = AsyncMock()
     d.node.is_running = True
     d.node.device_id = "dev1"
 
-    # Provide a running loop.
-    await asyncio.get_event_loop().create_task(asyncio.sleep(0))
-    d.power = True  # __setattr__ should schedule publish
-    # Let the task run.
-    for _ in range(10):
-        await asyncio.sleep(0)
+    await d.power.set(True)
     d.node.publish.assert_awaited_once()
     env = d.node.publish.await_args.args[0]
     assert env.data == {"power": True}
 
 
-def test_setattr_state_outside_event_loop_closes_coro():
-    """Setting a state field outside an event loop should close the coro."""
+def test_state_direct_assignment_explains_local_and_remote_apis():
     d = FullDevice()
-    d.node = MagicMock()
-    d.node.publish = AsyncMock()  # returns a coroutine
-    d.node.is_running = True
-    d.node.device_id = "dev1"
-
-    # We're inside a test runner which may have a loop, so simulate no loop
-    # by making get_running_loop raise.
-    with patch("asyncio.get_running_loop", side_effect=RuntimeError("no loop")):
-        # Should not raise; coro should be closed.
+    with pytest.raises(AttributeError) as err:
         d.power = True
-    assert d.power is True
+    assert "await self.power.set(value)" in str(err.value)
+    assert "await ctx.set_state(device_id, power=value)" in str(err.value)
+    assert d.power.get() is False
 
 
 @pytest.mark.asyncio
-async def test_setattr_state_evicts_old_cind_from_cache():
-    """__setattr__ should evict oldest cind when echo-suppression cache is full."""
+async def test_state_handle_state_evicts_old_cind_from_cache():
+    """State writes should evict the oldest cind when echo-suppression cache is full."""
     d = FullDevice()
     d.node = MagicMock()
     d.node.publish = AsyncMock()
@@ -198,11 +186,11 @@ async def test_setattr_state_evicts_old_cind_from_cache():
     d._echo_cache = EchoCache(limit=2)
 
     # First change — adds cind #1.
-    d.power = True
+    await d.power.set(True)
     # Second change — adds cind #2.
-    d.brightness = 50
+    await d.brightness.set(50)
     # Third change — should evict cind #1 (oldest).
-    d.power = False
+    await d.power.set(False)
     for _ in range(10):
         await asyncio.sleep(0)
 
@@ -429,7 +417,6 @@ async def test_reinitialize_success():
     d.node = MagicMock()
     d.node.is_running = True
     d.node.device_id = "dev1"
-    d.node.start_telemetry = AsyncMock()
 
     await d.reinitialize()
     driver.connect.assert_awaited()
@@ -480,7 +467,7 @@ async def test_handle_state_driver_not_implemented_falls_through():
 
     applied = await d.handle_state({"power": True})
     assert applied == {"power": True}
-    assert d.power is True
+    assert d.power.get() is True
 
 
 @pytest.mark.asyncio
@@ -502,7 +489,7 @@ async def test_handle_state_driver_error_skips_update(caplog):
         applied = await d.handle_state({"power": True})
     # power should NOT be in applied_changes because driver rejected it.
     assert "power" not in applied
-    assert d.power is False
+    assert d.power.get() is False
     assert any("Driver execution failed" in r.message for r in caplog.records)
 
 
@@ -515,7 +502,7 @@ async def test_handle_state_no_change_skips_publish():
     d.node.publish = AsyncMock()
     d.node.is_running = True
     d._on_state_changed = None
-    d.power = True
+    await d.power.set(True)
     applied = await d.handle_state({"power": True})
     assert applied == {}
 
@@ -614,20 +601,20 @@ async def test_validate_value_type_coercion():
 
 
 @pytest.mark.asyncio
-async def test_setattr_applies_type_coercion():
-    """Direct attribute assignment stores the coerced value (LOC-06)."""
+async def test_state_handle_applies_type_coercion():
+    """State handle set() stores the coerced value (LOC-06)."""
 
     class CoerceDevice(Device):
         value: float = state(default=0.0, writable=True)
 
     d = CoerceDevice()
-    d.value = "42"
-    assert d.value == 42.0
-    assert isinstance(d.value, float)
+    await d.value.set("42")
+    assert d.value.get() == 42.0
+    assert isinstance(d.value.get(), float)
 
     with pytest.raises(ValueError, match="Invalid type"):
-        d.value = "abc"
-    assert d.value == 42.0
+        await d.value.set("abc")
+    assert d.value.get() == 42.0
 
 
 # ---------------------------------------------------------------------------
@@ -760,46 +747,45 @@ def test_unregister_async_callback_no_node():
 def test_register_async_callback_with_app():
     """register_async_callback should register a CustomNode with the app."""
     app = MagicMock()
-    # Include a non-_cb_ node to verify the continue branch (line 647).
-    app.list_custom_nodes = MagicMock(return_value=["regular_node"])
-    app.get_custom_node = MagicMock(return_value=MagicMock(topic_prefix="other"))
     app.register_custom_node = MagicMock()
     app.is_running = False
 
     d = FullDevice()
     d._app = app
     d.node = MagicMock()
+    d.node.device_id = "dev1"
     d.node.mqtt = MagicMock()
 
     cb = lambda t, p: None  # noqa: E731
     d.register_async_callback("test/topic", cb)
     app.register_custom_node.assert_called_once()
-    # Node name should start with _cb_.
+    # Node name is derived from the device id and a per-device sequence.
     name = app.register_custom_node.call_args.args[0]
-    assert name.startswith("_cb_")
-    # Should not have unregistered the regular node.
-    app.unregister_custom_node.assert_not_called()
+    assert name == "cb_dev1_1"
+    # Callback bookkeeping maps the topic to the node name.
+    assert d._callback_nodes == {"test/topic": name}
 
 
 def test_register_async_callback_replaces_existing():
-    """register_async_callback should unregister old callback for same topic."""
+    """Re-registering the same topic unregisters the previous callback node."""
     app = MagicMock()
-    # Simulate an existing callback node for the same topic.
-    existing_node = MagicMock()
-    existing_node.topic_prefix = "test/topic"
-    app.list_custom_nodes = MagicMock(return_value=["_cb_existing"])
-    app.get_custom_node = MagicMock(return_value=existing_node)
-    app.unregister_custom_node = MagicMock()
     app.register_custom_node = MagicMock()
+    app.unregister_custom_node = MagicMock()
     app.is_running = False
 
     d = FullDevice()
     d._app = app
     d.node = MagicMock()
+    d.node.device_id = "dev1"
     d.node.mqtt = MagicMock()
 
     d.register_async_callback("test/topic", lambda t, p: None)
-    app.unregister_custom_node.assert_called_once_with("_cb_existing")
+    first_name = app.register_custom_node.call_args.args[0]
+    d.register_async_callback("test/topic", lambda t, p: None)
+    app.unregister_custom_node.assert_called_once_with(first_name)
+    second_name = app.register_custom_node.call_args_list[-1].args[0]
+    assert second_name != first_name
+    assert d._callback_nodes == {"test/topic": second_name}
 
 
 def test_register_async_callback_starts_node_if_app_running():
@@ -821,29 +807,28 @@ def test_register_async_callback_starts_node_if_app_running():
 
 
 def test_unregister_async_callback_finds_and_removes():
-    """unregister_async_callback should find and remove matching callback."""
+    """unregister_async_callback removes the node tracked for the topic."""
     app = MagicMock()
-    existing_node = MagicMock()
-    existing_node.topic_prefix = "test/topic"
-    app.list_custom_nodes = MagicMock(return_value=["_cb_123"])
-    app.get_custom_node = MagicMock(return_value=existing_node)
+    app.register_custom_node = MagicMock()
     app.unregister_custom_node = MagicMock()
+    app.is_running = False
 
     d = FullDevice()
     d._app = app
     d.node = MagicMock()
+    d.node.device_id = "dev1"
+    d.node.mqtt = MagicMock()
 
+    d.register_async_callback("test/topic", lambda t, p: None)
+    node_name = app.register_custom_node.call_args.args[0]
     d.unregister_async_callback("test/topic")
-    app.unregister_custom_node.assert_called_once_with("_cb_123")
+    app.unregister_custom_node.assert_called_once_with(node_name)
+    assert "test/topic" not in d._callback_nodes
 
 
 def test_unregister_async_callback_not_found():
-    """unregister_async_callback should be a no-op if no matching callback."""
+    """unregister_async_callback is a no-op for an unknown topic."""
     app = MagicMock()
-    app.list_custom_nodes = MagicMock(return_value=["_cb_other"])
-    existing_node = MagicMock()
-    existing_node.topic_prefix = "other/topic"
-    app.get_custom_node = MagicMock(return_value=existing_node)
     app.unregister_custom_node = MagicMock()
 
     d = FullDevice()
@@ -854,20 +839,27 @@ def test_unregister_async_callback_not_found():
     app.unregister_custom_node.assert_not_called()
 
 
-def test_unregister_async_callback_skips_non_cb_nodes():
-    """unregister_async_callback should skip nodes not starting with _cb_."""
+def test_unregister_async_callback_only_removes_matching_topic():
+    """Unregistering one topic leaves other registered callbacks intact."""
     app = MagicMock()
-    app.list_custom_nodes = MagicMock(return_value=["regular_node"])
-    app.get_custom_node = MagicMock()
+    app.register_custom_node = MagicMock()
     app.unregister_custom_node = MagicMock()
+    app.is_running = False
 
     d = FullDevice()
     d._app = app
     d.node = MagicMock()
+    d.node.device_id = "dev1"
+    d.node.mqtt = MagicMock()
 
-    d.unregister_async_callback("test/topic")
-    # Should not have called get_custom_node for non-_cb_ nodes.
-    app.get_custom_node.assert_not_called()
+    d.register_async_callback("topic/a", lambda t, p: None)
+    d.register_async_callback("topic/b", lambda t, p: None)
+    name_a = app.register_custom_node.call_args_list[0].args[0]
+    name_b = app.register_custom_node.call_args_list[1].args[0]
+
+    d.unregister_async_callback("topic/a")
+    app.unregister_custom_node.assert_called_once_with(name_a)
+    assert d._callback_nodes == {"topic/b": name_b}
 
 
 @pytest.mark.asyncio
@@ -987,7 +979,7 @@ async def test_handle_command_set_auto_route():
     d._on_state_changed = None
     result = await d.handle_command("set_power", {"value": True})
     assert result == {"power": True}
-    assert d.power is True
+    assert d.power.get() is True
 
 
 @pytest.mark.asyncio
@@ -1144,7 +1136,6 @@ async def test_on_start_triggers_hook():
     d.app = app
     node = MagicMock()
     node.is_running = True
-    node.start_telemetry = AsyncMock()
     await d.on_start(node=node)
     app.hooks.trigger.assert_awaited()
     args = app.hooks.trigger.call_args

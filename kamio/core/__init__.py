@@ -1,9 +1,9 @@
-from __future__ import annotations
-
 """
 Kamio Core Internals.
 This module contains the internal building blocks of the Kamio Core framework.
 """
+
+from __future__ import annotations
 
 from .correlation import CommandManager
 from .envelope import Envelope, EnvelopeType

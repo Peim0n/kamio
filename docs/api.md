@@ -40,6 +40,11 @@ class KamioApp:
         protocol: int = 5,
         log_level: Optional[int] = None,
         config_path: Optional[str] = None,
+        shutdown_timeout: float = 5.0,
+        allowed_drivers: Optional[List[str]] = None,
+        denied_commands: Optional[List[str]] = None,
+        max_devices: int = 0,
+        dry_run: bool = False,
         **kwargs
     ):
         """
@@ -54,6 +59,11 @@ class KamioApp:
             protocol:      MQTT protocol version (default MQTTv5).
             log_level:     Python logging level. None = from Config or unchanged.
             config_path:   Path to JSON configuration file.
+            shutdown_timeout: Maximum seconds to wait for graceful shutdown (default 5.0).
+            allowed_drivers:  Driver class-name allowlist; others raise DriverNotAllowedError.
+            denied_commands:  Command names refused before execution.
+            max_devices:      Maximum active devices; 0 = unlimited (PolicyError past the cap).
+            dry_run:          Validate only; mutating calls return {"dry_run": True, ...}.
             **kwargs:      Additional parameters for MqttConnection
                            (transport, tls, reconnect_min_delay, reconnect_max_delay).
                            Unknown kwargs raise TypeError.
@@ -64,7 +74,6 @@ class KamioApp:
 
         Note:
             Unknown kwargs raise TypeError instead of being silently ignored.
-            shutdown_timeout (float, default 5.0) — configurable timeout for graceful shutdown.
         """
     ```
 
@@ -115,6 +124,10 @@ def rule(self, device: Optional[Type[Device]] = None, *, interval: Optional[floa
         device: Device class to track for changes
         interval: Execution interval in seconds (for periodic rules)
         fields: List of fields to track for changes
+        watch: Optional {device_id: [field, ...]} instance-level watch map
+            for cross-device rules (cannot combine with device/fields/interval)
+        condition: Optional condition(state) -> bool gate evaluated against
+            the {device_id: {field: value}} snapshot (cannot combine with interval)
         enabled: Whether the rule is enabled
         run_on_start: Run interval-rule immediately on engine start
         description: Rule description
@@ -125,11 +138,20 @@ def rule(self, device: Optional[Type[Device]] = None, *, interval: Optional[floa
         
         @app.rule(interval=60.0)
         async def periodic_task(snapshot, app): ...
+
+        # Cross-device: react when specific devices' fields change
+        @app.rule(
+            watch={"lamp1": ["power"], "sensor1": ["lux"]},
+            condition=lambda s: s["sensor1"]["lux"] < 200 and s["lamp1"]["power"],
+        )
+        async def lamp_logic(event, app): ...
     """
 
 def add_rule(self, func: Callable[[RuleEvent, KamioApp], Any], device: Optional[Type[Device]] = None,
              *, interval: Optional[float] = None, fields: Optional[List[str]] = None,
-             enabled: bool = True, run_on_start: bool = False, description: Optional[str] = None) -> Callable:
+             enabled: bool = True, run_on_start: bool = False, description: Optional[str] = None,
+             watch: Optional[Dict[str, List[str]]] = None,
+             condition: Optional[Callable] = None) -> Callable:
     """
     Explicit registration of a rule function.
     
@@ -139,7 +161,16 @@ def add_rule(self, func: Callable[[RuleEvent, KamioApp], Any], device: Optional[
         func: Rule function to register
         device: Device class to track for changes
         interval: Execution interval in seconds (for periodic rules)
-        fields: List of fields to track for changes
+        fields: List of fields to track for changes — validated against the
+            device schema; unknown fields or non-state/telemetry kinds raise
+            ValueError at registration (same strictness as ``watch``).
+        watch: Optional {device_id: [field, ...]} instance-level watch map —
+            the rule is evaluated when a watched field of a watched device
+            changes. Field names are validated against the device schema
+            (strictly when the device exists, on device_added otherwise).
+        condition: Optional condition(state) -> bool evaluated against the
+            {device_id: {field: value}} state snapshot after a trigger
+            match; the rule runs only when it returns truthy.
         enabled: Whether the rule is enabled
         run_on_start: Run interval-rule immediately on engine start
         description: Rule description
@@ -150,6 +181,10 @@ def add_rule(self, func: Callable[[RuleEvent, KamioApp], Any], device: Optional[
     Example:
         async def on_motion(snapshot, app): ...
         app.add_rule(on_motion, device=MotionSensor, fields=["motion"])
+
+        app.add_rule(lamp_logic,
+                     watch={"lamp1": ["power"], "sensor1": ["lux"]},
+                     condition=lambda s: s["sensor1"]["lux"] < 200)
     """
 
 def register(self, device_class: Type[Device]):
@@ -193,6 +228,34 @@ async def add_device(self, device_id: str, device_class: Type[Device], **kwargs)
     
     Example:
         device = await app.add_device("my_sensor", Thermostat, driver=my_driver)
+    """
+
+def get_state(self, device_id: str, field: Optional[str] = None) -> Any:
+    """
+    Reads another device's state — from the local instance when present,
+    otherwise from the mirrored StateManager values.
+
+    Parameters:
+        device_id: Device identifier
+        field:     Single field name, or None for the whole snapshot
+    """
+
+async def set_state(self, device_id: str, data: Optional[dict] = None, **fields) -> dict:
+    """
+    Writes another device's writable state through its inbound state API.
+
+    For a local device this calls handle_state() (validation + driver).
+    For a remote device it sends a state request via ServerNode.
+    In dry_run mode a remote write returns {"dry_run": True, "would_apply": ...}
+    without sending MQTT.
+
+    Parameters:
+        device_id: Device identifier
+        data:      Mapping of field name → new value
+        **fields:  Alternative keyword form
+
+    Returns:
+        Dict of actually applied changes
     """
 
 def run(self):
@@ -363,8 +426,14 @@ def subscribe(
 
     Parameters:
         event_type: Event name
-        callback: Sync or async callable, receives a data dict
-        filter_fn: Optional predicate (data) -> bool. callback is skipped when False
+        callback: Sync or async callable (callable objects with ``async def
+            __call__`` are awaited too), receives the event envelope::
+
+                {"type": <event_type>, "ts": <datetime>, "data": <payload>}
+
+            Event fields live under ``envelope["data"]``.
+        filter_fn: Optional predicate (data) -> bool evaluated on the event
+            payload (``envelope["data"]``). callback is skipped when False
         priority: Higher = earlier (default 0)
     """
 
@@ -384,29 +453,33 @@ async def publish(self, event_type: str, data: dict) -> None:
     """
     Publish an event.
 
-    Automatically adds 'timestamp' to data (if not present).
-    Checks filter_fn before calling callback.
+    ``data`` is the payload; subscribers receive the envelope
+    ``{"type": event_type, "ts": <utcnow>, "data": data}``.
+    Checks filter_fn (on the payload) before calling callback.
     Errors are logged, remaining callbacks continue execution.
     """
 ```
 
 ### Application Events
 
+Every event arrives as an envelope ``{"type", "ts", "data"}``; the table lists
+the fields inside ``envelope["data"]``.
+
 | Event | When | data fields |
 |---|---|---|
-| `app_start` | After start | `timestamp` |
-| `app_stop` | After stop | `timestamp` |
-| `mqtt_connected` | MQTT connection | `broker, port, rc, timestamp` |
-| `mqtt_disconnected` | MQTT disconnection | `rc, timestamp` |
-| `mqtt_message_received` | Incoming message | `topic, payload, qos, timestamp` |
-| `device_added` | Device creation | `device_id, device_type, device, timestamp` |
-| `device_removed` | Device removal | `device_id, device_type, timestamp` |
-| `device_state_changed` | State change | `device_id, field, old_value, new_value, timestamp` |
-| `device_command_executed` | Command execution | `device_id, command, params, result, timestamp` |
-| `rule_added` | Rule registration | `rule, timestamp` |
-| `rule_removed` | Rule removal | `rule, timestamp` |
-| `rule_triggered` | Successful execution | `rule, snapshot, timestamp` |
-| `rule_failed` | Rule error | `rule, error, timestamp` |
+| `app_start` | After start | — |
+| `app_stop` | After stop | — |
+| `mqtt_connected` | MQTT connection | `broker, port, rc` |
+| `mqtt_disconnected` | MQTT disconnection | `rc` |
+| `mqtt_message_received` | Incoming message | `topic, payload, qos` |
+| `device_added` | Device creation | `device_id, device_type, device` |
+| `device_removed` | Device removal | `device_id, device_type` |
+| `device_state_changed` | State change | `device_id, field, old_value, new_value` |
+| `device_command_executed` | Command execution | `device_id, command, params, result` |
+| `rule_added` | Rule registration | `rule` |
+| `rule_removed` | Rule removal | `rule` |
+| `rule_triggered` | Successful execution | `rule, rule_name, device_id, snapshot` |
+| `rule_failed` | Rule error | `rule, rule_name, device_id, error` |
 
 ### `KamioApp` Methods
 
@@ -424,10 +497,10 @@ async def publish_event(self, event_type: str, data: dict) -> None:
 ### Example
 
 ```python
-# Subscribe with filter
+# Subscribe with filter (callback gets the envelope, filter_fn the payload)
 app.subscribe_event(
     "device_state_changed",
-    lambda d: print(f"{d['device_id']}.{d['field']} = {d['new_value']}"),
+    lambda env: print(f"{env['data']['device_id']}.{env['data']['field']} = {env['data']['new_value']}"),
     filter_fn=lambda d: d.get("field") == "temperature",
 )
 
@@ -467,7 +540,26 @@ class Plugin(ABC):
     def register_hooks(self, hooks: Any) -> None: ...
 ```
 
-`PluginContext` (from `Kamio.plugins.loader`) is used for scoped registration of subscriptions and hooks.
+`PluginContext` (from `Kamio.plugins.loader`) is used for scoped registration of subscriptions, hooks, rules and device classes.
+
+```python
+class PluginContext:
+    def subscribe(self, event_type: str, callback: Callable, filter_fn=None, priority: int = 0) -> None: ...
+    def unsubscribe(self, event_type: str, callback: Callable) -> None: ...
+    def register_hook(self, hook_name: str, callback: Callable, priority: int = 0) -> None: ...
+    def unregister_hook(self, hook_name: str, callback: Callable) -> None: ...
+    def add_rule(self, func: Callable, **kwargs) -> Callable: ...
+    def register_device_class(self, device_class: Type[Device]) -> Type[Device]:
+        """Register a Device subclass; removed again on plugin unload."""
+    async def publish_event(self, event_type: str, data: dict) -> None: ...
+    def create_task(self, coro, name: str = None) -> asyncio.Task: ...
+    async def cancel_tasks(self) -> None: ...
+```
+
+When a module provides several Plugin subclasses, the loader picks one by
+priority: an explicit ``PLUGIN_CLASS`` / ``plugin_class`` / ``PLUGIN``
+attribute → a single Plugin subclass in ``__all__`` → a single subclass in
+the module → alphabetically first with a warning.
 
 ### `PluginLoader`
 
@@ -526,8 +618,8 @@ Published to `EventBus` automatically:
 
 | Event | Fields |
 |---|---|
-| `plugin_loaded` | `plugin_name, plugin_version, timestamp` |
-| `plugin_unloaded` | `plugin_name, timestamp` |
+| `plugin_loaded` | `plugin_name, plugin_version` |
+| `plugin_unloaded` | `plugin_name` |
 
 ### `KamioApp` Methods
 
@@ -610,10 +702,10 @@ from kamio.core.hot_reload import (
 
 | Event | Fields |
 |---|---|
-| `hot_reload_rules` | `file_path, replaced, timestamp` |
-| `hot_reload_devices` | `file_path, updated_classes, timestamp` |
-| `hot_reload_config` | `file_path, config, timestamp` |
-| `hot_reload_error` | `file_path, error, timestamp` |
+| `hot_reload_rules` | `file_path, replaced` |
+| `hot_reload_devices` | `file_path, updated_classes` |
+| `hot_reload_config` | `file_path, config` |
+| `hot_reload_error` | `file_path, error` |
 
 ### `KamioApp` Methods
 
@@ -711,9 +803,9 @@ def list_nodes(self) -> List[str]: ...
 
 | Event | Fields |
 |---|---|
-| `custom_node_started` | `node_name, topic_prefix, timestamp` |
-| `custom_node_stopped` | `node_name, timestamp` |
-| `custom_node_error` | `node_name, error, phase, timestamp` |
+| `custom_node_started` | `node_name, topic_prefix` |
+| `custom_node_stopped` | `node_name` |
+| `custom_node_error` | `node_name, error, phase` |
 
 ### `KamioApp` Methods
 
@@ -949,7 +1041,16 @@ async def handle_config(self, data: dict) -> Dict[str, Any]:
 async def handle_command(self, method_name: str, params: dict) -> Any:
     """
     Handles an incoming command.
-    First tries to execute via the driver, then via internal methods.
+
+    Executes in a fixed order: **policy → driver → @command → set_<field>**.
+
+    1. ``denied_commands`` / ``dry_run`` are checked first — a denied or
+       dry-run command never reaches the driver. The same policy applies to
+       ``set_<field>`` state writes via :meth:`handle_state`.
+    2. The attached driver gets the command via ``driver.execute``.
+    3. A method decorated with :func:`command` on the class runs.
+    4. ``set_<field>`` commands for writable state fields fall back to
+       :meth:`handle_state` (Home Assistant compatibility).
     
     Parameters:
         method_name: Command name
@@ -963,13 +1064,17 @@ async def handle_command(self, method_name: str, params: dict) -> Any:
 ### Task Management Methods (from TaskManagerMixin)
 
 ```python
-def create_task(self, coro, name: str = None):
+def create_task(self, coro, name: str = None, *, restart: bool = False, restart_delay: float = 5.0):
     """
     Creates a background task that will be automatically cancelled on shutdown.
     
     Parameters:
-        coro: Coroutine to execute
+        coro: Coroutine to execute — or a coroutine factory when restart=True
         name: Task name for logging
+        restart: Restart on failure (requires a coroutine factory; never restarts on CancelledError)
+        restart_delay: Seconds to wait before restarting (default 5.0)
+    
+    Unhandled task exceptions are logged via the done-callback.
     """
 
 async def cancel_all_tasks(self):
@@ -980,22 +1085,16 @@ async def cancel_all_tasks(self):
 
 ```python
 enable_telemetry: bool = True
-    """Flag for automatic telemetry publishing. Can be overridden in a subclass."""
+    """Flag for telemetry publishing. Can be overridden in a subclass."""
 
 async def send_command(self, target_device_id: str, method: str, params: dict, timeout: float = 10.0) -> None:
     """Sends a command to another device via MQTT."""
 
-async def publish_telemetry(self, data: dict) -> None:
-    """Publishes a telemetry packet."""
+async def set_state(self, data: dict | None = None, **fields) -> dict:
+    """Applies and publishes this device's changed state."""
 
-async def start_telemetry(self) -> None:
-    """Starts telemetry publishing loops for fields with freq."""
-
-async def read_telemetry_value(self, field_name: str) -> Any:
-    """Reads a telemetry field value from the driver."""
-
-async def handle_telemetry_update(self, field_names: list[str]) -> Optional[dict[str, Any]]:
-    """Collects current values of the specified telemetry fields."""
+async def publish_telemetry(self, data: dict | None = None, **fields) -> None:
+    """Stores samples and publishes valid values together."""
 
 def register_async_callback(self, topic: str, callback) -> None:
     """Registers an async callback for an arbitrary MQTT topic."""
@@ -1010,14 +1109,13 @@ These functions are used for declarative field definitions in `Device` classes.
 
 ### `telemetry`
 
-Defines a telemetry field — data that the device periodically sends.
+Defines a telemetry field. Use `await self.field.publish(value)` to report a sample and `self.field.get()` to read the last value. Polling, if needed, is a device task.
 
 ```python
 def telemetry(
     default: Any = None,
     *,
     unit: str = "",
-    freq: str = "",
     description: str = "",
     min: float | None = None,
     max: float | None = None,
@@ -1030,7 +1128,6 @@ def telemetry(
     Parameters:
         default: Default value
         unit: Unit of measurement (e.g., "°C", "%", "V")
-        freq: Publishing frequency (e.g., "5s", "1m", "100ms")
         description: Field description
         min: Minimum value for validation
         max: Maximum value for validation
@@ -1038,13 +1135,17 @@ def telemetry(
         **metadata: Additional metadata
     
     Example:
-        temperature: float = telemetry(unit="°C", freq="5s", description="Temperature")
+        temperature: float = telemetry(unit="°C", description="Temperature")
     """
 ```
 
 ### `state`
 
 Defines a state field — data that can be read and modified externally.
+Inside the owning device use `self.field.get()` to read and `await self.field.set(value)` to write
+(validates, stores, publishes retained state, triggers matching rules). From another device or rule use
+`ctx.get_state(device_id, field)` / `await ctx.set_state(device_id, field=value)`, where `ctx` is the
+`KamioApp`. Direct assignment (`dev.field = value`) raises `AttributeError`.
 
 ```python
 def state(
@@ -1069,11 +1170,17 @@ def state(
         max: Maximum value for validation
         choices: List of allowed values
         required: Required field
-        **metadata: Additional metadata
+        **metadata: Additional metadata. ``driver_params={...}`` is merged
+            into the params passed to ``driver.execute("set_<field>", ...)``
+            on every state write — e.g. ``state(writable=True,
+            driver_params={"pin": 17})`` lets a GPIO driver be driven through
+            a plain state field. ``value`` always wins over a stray
+            ``driver_params["value"]``.
     
     Example:
         power: bool = state(default=False, writable=True, description="Power state")
         mode: str = state(default="auto", choices=("auto", "manual", "off"))
+        relay: bool = state(writable=True, driver_params={"pin": 17})
     """
 ```
 
@@ -1132,9 +1239,8 @@ def command(func: Any) -> Any:
     Example:
         @command
         async def set_brightness(self, value: int):
-            self.brightness = value
-            await self.request_state_sync()
-            return {"brightness": self.brightness}
+            await self.brightness.set(value)
+            return {"brightness": self.brightness.get()}
     
     Commands can be sync or async.
     """
@@ -1221,16 +1327,6 @@ def log_level(self) -> int:
 @property
 def settings(self) -> Settings:
     """Returns a typed Settings object (mqtt_broker, log_level)."""
-```
-
-### Additional Configuration Parameters
-
-```python
-# Parameters for telemetry (used via config.get()):
-telemetry_min_freq: float = 0.1  # Minimum telemetry publishing frequency in seconds
-                                  # Values below this will be clamped to the specified minimum
-                                  # Default: 0.1 seconds (100 ms)
-                                  # Example: config.get("telemetry_min_freq", 0.1, cast=float)
 ```
 
 ### Environment Variables
@@ -1433,7 +1529,7 @@ class Projector(Device):
     @command
     async def set_power(self, value: bool):
         reply = await self.driver.execute("request", {"payload": "PWR ON" if value else "PWR OFF"})
-        self.power = value
+        await self.power.set(value)
         return reply["response"]
 
 Projector(driver=TelnetDriver("10.0.0.5"))
@@ -1733,7 +1829,7 @@ TOPIC_MAP: Dict[EnvelopeType, Callable[[str], str]]
 ```
 
 ### `mixins`
-Contains `TelemetryMixin` for periodic telemetry publishing and `TaskManagerMixin` for managing background tasks.
+Contains `TaskManagerMixin` for managing background tasks.
 
 ### `handlers`
 Contains `DeviceHandler`, which dispatches incoming MQTT messages for a specific device.
@@ -1811,9 +1907,24 @@ from kamio.core.automation import (
 from typing import Any, Dict, Optional
 
 class RuleEvent:
-    def __init__(self, data: Dict[str, Any], device_id: Optional[str], kind: str) -> None: ...
-    def get(self, key: str, default: Any = None) -> Any: ...
+    data: Dict[str, Any]        # unified nested form {device_id: {field: value}}
+    device_id: Optional[str]    # triggering device, None for interval rules
+    kind: str                   # "event" or "interval"
+
+    @property
+    def changes(self) -> Dict[str, Any]:
+        """Fields of the triggering device (full snapshot for interval rules)."""
+
+    def get(self, key: str, default: Any = None) -> Any:
+        """changes[key] or default — field name for event rules,
+        device id for interval rules."""
 ```
+
+`event.data` uses one unified shape for every rule kind:
+``{device_id: {field: value}}``. For event rules it contains just the
+triggering device's changed fields; for interval rules it is a snapshot of
+all device states. `event.changes` / `event.get(field)` are conveniences
+for the triggering device's fields.
 
 ### `command` Decorator
 
@@ -1835,11 +1946,9 @@ from kamio.drivers.base import BaseDriver
 class Device:
     def __init__(self, driver: Optional[BaseDriver] = None, keepalive_interval: float = 30.0, **kwargs) -> None: ...
 
-    # Telemetry
-    async def start_telemetry(self) -> None: ...
-    async def publish_telemetry(self, data: Dict[str, Any]) -> None: ...
-    async def handle_telemetry_update(self, field_names: List[str]) -> Optional[Dict[str, Any]]: ...
-    async def read_telemetry_value(self, field_name: str) -> Any: ...
+    # State and telemetry
+    async def set_state(self, data: dict | None = None, **fields) -> dict: ...
+    async def publish_telemetry(self, data: dict | None = None, **fields) -> None: ...
 
     # Helper RPC/utility methods
     async def send_command(self, target_device_id: str, method: str, params: dict, timeout: float = 10.0) -> None: ...
@@ -1954,3 +2063,20 @@ await tools.call_tool("set_state", {"device_id": "d1", "state": {"power": True}}
 Tools: get_manifest, describe, list_devices, get_device_state, create_device,
 remove_device, set_state, call_command, add_condition_rule, remove_rule,
 pause_automation, resume_automation, apply_manifest, audit_log.
+
+---
+
+## `kamio.testing` — Test Helpers
+
+```python
+from kamio.testing import embedded_broker, find_free_port
+
+async with embedded_broker() as uri:
+    """Runs an in-process amqtt broker; yields 'mqtt://host:port'.
+    port=0 picks an ephemeral port; optional config= merges over the
+    default listener config. Requires: pip install kamio[broker]
+    Note: amqtt speaks MQTT 3.1.1 — pass protocol=4 to KamioApp."""
+```
+
+`DriverResult` (`kamio.drivers`) — `dict` subclass returned by drivers with
+`.ok` / `.value` / `.error` accessors; `isinstance(result, dict)` still holds.

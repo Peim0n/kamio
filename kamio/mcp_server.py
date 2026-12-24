@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 """MCP-style tool surface for programmatic agents.
 
 ``KamioTools`` exposes the app's public operations as named tools with a
@@ -9,19 +7,16 @@ the call surface. Returns plain dicts; every failure is captured into
 ``{"ok": False, "error": ...}`` instead of raising.
 """
 
+from __future__ import annotations
+
 from typing import Any, Dict, List
 
-from kamio.data_fields import config as cfg_field
-from kamio.data_fields import event as evt_field
-from kamio.data_fields import state as st_field
-from kamio.data_fields import telemetry as tl_field
-from kamio.dsl import make_device_class, when
+from kamio.dsl import make_device_class, make_field, when
+from kamio.errors import DeviceNotFoundError
 
 
 class KamioTools:
     """Callable tool registry bound to a :class:`KamioApp` instance."""
-
-    _FACTORIES = {"state": st_field, "telemetry": tl_field, "config": cfg_field, "event": evt_field}
 
     def __init__(self, app) -> None:
         self.app = app
@@ -38,7 +33,7 @@ class KamioTools:
                 "args": {
                     "device_id": "str",
                     "type": "str",
-                    "fields": "{name: {kind, default?, writable?, min_value?, max_value?, choices?}}",
+                    "fields": "{name: {kind, default?, writable?, unit?, required?, description?, min?, max?, choices?}}",
                 },
             },
             {"name": "remove_device", "args": {"device_id": "str"}},
@@ -92,23 +87,16 @@ class KamioTools:
     def _tool_get_device_state(self, device_id: str) -> Any:
         dev = self.app.registry.get_instance(device_id)
         if dev is None:
-            raise ValueError(f"device {device_id!r} not found")
+            raise DeviceNotFoundError(f"device {device_id!r} not found")
         return dev.get_full_snapshot()
 
     async def _tool_create_device(self, device_id: str, type: str, fields: dict) -> Any:
-        spec = {
-            n: self._FACTORIES[f["kind"]](
-                default=f.get("default"),
-                description=f.get("description") or "",
-                **{
-                    k: v
-                    for k, v in f.items()
-                    if k in ("writable", "unit", "min_value", "max_value", "choices")
-                    and v is not None
-                },
+        if not isinstance(fields, dict):
+            raise TypeError(
+                f"create_device: 'fields' must be a dict {{name: spec}}, "
+                f"got {type(fields).__name__}"
             )
-            for n, f in fields.items()
-        }
+        spec = {n: make_field(f) for n, f in fields.items()}
         await self.app.add_device(device_id, make_device_class(type, spec))
         return device_id
 
@@ -119,13 +107,13 @@ class KamioTools:
     async def _tool_set_state(self, device_id: str, state: dict) -> Any:
         dev = self.app.registry.get_instance(device_id)
         if dev is None:
-            raise ValueError(f"device {device_id!r} not found")
-        return await dev.handle_state(state)
+            raise DeviceNotFoundError(f"device {device_id!r} not found")
+        return await self.app.set_state(device_id, state)
 
     async def _tool_call_command(self, device_id: str, method: str, params: dict) -> Any:
         dev = self.app.registry.get_instance(device_id)
         if dev is None:
-            raise ValueError(f"device {device_id!r} not found")
+            raise DeviceNotFoundError(f"device {device_id!r} not found")
         return await dev.handle_command(method, params or {})
 
     def _tool_add_condition_rule(
@@ -140,7 +128,7 @@ class KamioTools:
     ) -> Any:
         cls = self.app.registry.get_class(device_type)
         if cls is None:
-            raise ValueError(f"device type {device_type!r} not registered")
+            raise DeviceNotFoundError(f"device type {device_type!r} not registered")
         rule = when(cls, field, op, value).then_set(self.app, target_id, target_field, target_value)
         return rule.__name__
 

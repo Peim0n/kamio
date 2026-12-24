@@ -35,14 +35,14 @@ class SmartLight(Device):
     @command
     async def toggle(self):
         """Переключить питание."""
-        self.power = not self.power
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        return {"power": self.power.get()}
 
     @command
     async def set_brightness(self, value: int):
         """Установить яркость (0-255)."""
-        self.brightness = max(0, min(255, value))
-        return {"brightness": self.brightness}
+        await self.brightness.set(max(0, min(255, value)))
+        return {"brightness": self.brightness.get()}
 
 
 async def main():
@@ -59,7 +59,7 @@ async def main():
 
     # Демонстрация: переключаем лампу
     await light.handle_state({"power": True, "brightness": 200})
-    print(f"Light power: {light.power}, brightness: {light.brightness}")
+    print(f"Light power: {light.power.get()}, brightness: {light.brightness.get()}")
 
     # Вызываем команду
     result = await light.handle_command("toggle", {})
@@ -171,17 +171,17 @@ async def demo_command_with_params(app: KamioApp, light: SmartLight):
 
     # Команда set_brightness принимает параметр value
     result = await light.handle_command("set_brightness", {"value": 42})
-    print(f"set_brightness(42): результат={result}, brightness={light.brightness}")
+    print(f"set_brightness(42): результат={result}, brightness={light.brightness.get()}")
 
     # Команда toggle не принимает параметров — передаём пустой dict
     result = await light.handle_command("toggle", {})
-    print(f"toggle(): результат={result}, power={light.power}")
+    print(f"toggle(): результат={result}, power={light.power.get()}")
 
     # Авто-маршрутизация: set_<field> для writable state-полей
     # handle_command("set_power", {"value": True}) автоматически
     # вызывает handle_state({"power": True}) — совместимость с HA
     result = await light.handle_command("set_power", {"value": True})
-    print(f"set_power(True) [авто-маршрут]: power={light.power}")
+    print(f"set_power(True) [авто-маршрут]: power={light.power.get()}")
 
     # Список всех зарегистрированных команд
     commands = SmartLight.get_commands()
@@ -193,7 +193,7 @@ async def demo_command_with_params(app: KamioApp, light: SmartLight):
 # =====================================================================
 # Поля state() поддерживают валидацию через min, max и choices.
 # При нарушении ограничений выбрасывается ValueError.
-# Это работает как при прямом присваивании, так и через handle_state().
+# Это работает как через await self.<field>.set(), так и через handle_state().
 
 async def demo_validation(app: KamioApp, light: SmartLight):
     """Показывает валидацию min/max/choices."""
@@ -208,14 +208,14 @@ async def demo_validation(app: KamioApp, light: SmartLight):
         print(f"brightness=300 отклонено: {e}")
 
     try:
-        light.brightness = -10  # < min (прямое присваивание)
+        await light.brightness.set(-10)  # < min
         print("ОШИБКА: должно было выбросить ValueError")
     except ValueError as e:
         print(f"brightness=-10 отклонено: {e}")
 
     # Корректное значение проходит без ошибок
     await light.handle_state({"brightness": 128})
-    print(f"brightness=128 принято: {light.brightness}")
+    print(f"brightness=128 принято: {light.brightness.get()}")
 
     # --- choices валидация ---
     # Добавим устройство с choices для демонстрации
@@ -232,7 +232,7 @@ async def demo_validation(app: KamioApp, light: SmartLight):
         print(f"mode='invalid' отклонено: {e}")
 
     await mode_dev.handle_state({"mode": "manual"})
-    print(f"mode='manual' принято: {mode_dev.mode}")
+    print(f"mode='manual' принято: {mode_dev.mode.get()}")
 
 
 # =====================================================================
@@ -280,7 +280,7 @@ async def extended_main():
 
     # Базовая демонстрация (из оригинального main)
     await light.handle_state({"power": True, "brightness": 200})
-    print(f"Light power: {light.power}, brightness: {light.brightness}")
+    print(f"Light power: {light.power.get()}, brightness: {light.brightness.get()}")
 
     result = await light.handle_command("toggle", {})
     print(f"Toggle result: {result}")

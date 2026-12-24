@@ -42,8 +42,11 @@ class HookEventFacadeMixin:
 
         Args:
             event_type: The event type to subscribe to.
-            callback: Callable invoked when the event is published.
-            filter_fn: Optional filter callable; only events passing it reach the callback.
+            callback: Callable invoked with the event envelope
+                ``{"type", "ts", "data"}`` — the payload lives under
+                ``"data"``.
+            filter_fn: Optional filter callable evaluated on the payload
+                (``envelope["data"]``); only events passing it reach the callback.
             priority: Subscription priority (default 0; higher runs first).
 
         Returns:
@@ -68,7 +71,8 @@ class HookEventFacadeMixin:
 
         Args:
             event_type: The event type to publish.
-            data: Dictionary payload delivered to subscribers.
+            data: Dictionary payload; subscribers receive the envelope
+                ``{"type", "ts", "data"}`` with this dict under ``"data"``.
 
         Returns:
             None

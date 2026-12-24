@@ -2,12 +2,12 @@ from __future__ import annotations
 
 try:
     import aiohttp
-except ImportError:
+except ImportError:  # pragma: no cover - depends on whether aiohttp is installed
     aiohttp = None  # type: ignore
 
 from typing import Any, Dict, Iterable, Optional
 
-from .base import BaseDriver
+from .base import BaseDriver, DriverResult
 
 
 class HTTPDeviceDriver(BaseDriver):
@@ -64,7 +64,7 @@ class HTTPDeviceDriver(BaseDriver):
         if "path" not in params:
             raise NotImplementedError("HTTPDeviceDriver.read requires params['path']")
         code, result = await self._request("GET", self._build_url(params))
-        return {"status": "ok", "code": code, "field": field_name, "data": result}
+        return DriverResult(status="ok", code=code, field=field_name, data=result)
 
     async def execute(self, command_name: str, params: dict) -> dict:
         """Transport commands: ``get``/``post``/``put``/``patch``/``delete``, or
@@ -86,7 +86,7 @@ class HTTPDeviceDriver(BaseDriver):
             data=params.get("data"),
             json=params.get("json"),
         )
-        return {"status": "ok", "code": code, "command": command_name, "data": result}
+        return DriverResult(status="ok", code=code, command=command_name, data=result)
 
     def _build_url(self, params: Dict[str, Any]) -> str:
         """Join ``base_url`` with ``params["path"]`` (default: ``base_url`` itself)."""

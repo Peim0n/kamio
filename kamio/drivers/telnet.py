@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Dict, Iterable, Optional, Union
 
-from .base import BYTE_TRANSPORT_COMMANDS, BaseDriver, require_payload
+from .base import BYTE_TRANSPORT_COMMANDS, BaseDriver, DriverResult, require_payload
 
 
 def _frame(payload: Union[str, bytes]) -> bytes:
@@ -90,9 +90,9 @@ class TelnetDriver(BaseDriver):
         payload = _frame(require_payload(params, command_name))
         if command_name == "send":
             await self._transact(payload, wait_response=False)
-            return {"status": "ok", "command": "send"}
+            return DriverResult(status="ok", command="send")
         response = await self._transact(payload, wait_response=True)
-        return {"status": "ok", "command": "request", "response": response}
+        return DriverResult(status="ok", command="request", response=response)
 
     async def read(self, field_name: str, params: Optional[Dict[str, Any]] = None) -> Any:
         """Write ``params["payload"]`` (``""`` = pure read) and read one line."""
@@ -100,7 +100,7 @@ class TelnetDriver(BaseDriver):
         if payload is None:
             raise NotImplementedError("TelnetDriver.read requires params['payload']")
         response = await self._transact(_frame(payload), wait_response=True)
-        return {"status": "ok", "field": field_name, "response": response}
+        return DriverResult(status="ok", field=field_name, response=response)
 
     async def _transact(self, payload: bytes, wait_response: bool) -> str:
         """Under the lock: write ``payload`` (if non-empty) and optionally read one line."""
@@ -114,7 +114,10 @@ class TelnetDriver(BaseDriver):
 
     async def _write(self, payload: bytes) -> None:
         """Write ``payload``, reconnecting and retrying once if the write fails."""
-        assert self.writer is not None
+        # Plain raise, not assert — `python -O` strips asserts and would
+        # turn a dropped connection into an AttributeError instead.
+        if self.writer is None:
+            raise RuntimeError("Telnet not connected")
         try:
             self.writer.write(payload)
             await self.writer.drain()
@@ -125,7 +128,8 @@ class TelnetDriver(BaseDriver):
             # non-closing writer.
             await self.disconnect()
             await self._ensure_connected()
-            assert self.writer is not None
+            if self.writer is None:
+                raise RuntimeError("Telnet reconnect produced no writer")
             self.writer.write(payload)
             await self.writer.drain()
 
@@ -137,7 +141,8 @@ class TelnetDriver(BaseDriver):
         transaction, shifting every subsequent reply by one.  Closing the
         connection discards the buffered data entirely.
         """
-        assert self.reader is not None
+        if self.reader is None:
+            raise RuntimeError("Telnet not connected")
         try:
             line = await asyncio.wait_for(self.reader.readline(), timeout=self.timeout)
             return line.decode().strip()

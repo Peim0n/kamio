@@ -7,13 +7,13 @@
 В этом файле демонстрируются неочевидные поведения порядка жизненного цикла Kamio:
 
     1. on_init вызывается ДО on_start
-    2. Подключение драйвера в on_init, телеметрия/keepalive в on_start
-    3. Если подключение драйвера медленное, телеметрия не стартует до завершения
+    2. Подключение драйвера в on_init, keepalive и on_device_started в on_start
+    3. Если подключение драйвера медленное, on_start не вызывается до завершения
     4. reinitialize: если переподключение драйвера не удалось, on_start НЕ вызывается
     5. shutdown: keepalive отменяется первым, потом disconnect драйвера, потом cancel_all_tasks
     6. Если disconnect драйвера падает, исключение распространяется (без обработки)
     7. Device.app setter предупреждает при повторном присоединении к другому app
-    8. _get_field_value возвращает default для state/config, None для telemetry/event
+    8. Хендлы state/telemetry возвращают field.default до первой записи
     9. DeviceMeta собирает поля из баз в порядке MRO, дочерний переопределяет родительский
    10. Переопределение поля с другим type/kind логирует WARNING, но всё равно применяется
    11. Неразрешимая аннотация поля → TypeError при создании класса (fail loudly)
@@ -41,7 +41,7 @@ logging.basicConfig(level=logging.CRITICAL)
 
 class LifecycleTracker(Device):
     """Устройство, отслеживающее порядок вызовов lifecycle hooks."""
-    temperature: float = telemetry(default=0.0, unit="°C", freq="1s")
+    temperature: float = telemetry(default=0.0, unit="°C")
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -54,7 +54,7 @@ class LifecycleTracker(Device):
 
     async def on_start(self, node):
         self._call_order.append("on_start_start")
-        # Не вызываем super().on_start(), т.к. это запустит телеметрию
+        # Не вызываем super().on_start(), т.к. это запустит keepalive
         # без реального node — нам нужен только порядок вызовов
         self._call_order.append("on_start_end")
 
@@ -66,13 +66,13 @@ class LifecycleTracker(Device):
 def test_on_init_before_on_start():
     """on_init вызывается ДО on_start.
 
-    Порядок: on_init (включая driver.connect()) → on_start (телеметрия, keepalive).
+    Порядок: on_init (включая driver.connect()) → on_start (keepalive, hooks).
 
-    НЕПРАВИЛЬНО (если ожидается, что телеметрия стартует до подключения драйвера):
+    НЕПРАВИЛЬНО (если ожидается, что on_start стартует до подключения драйвера):
         # Думаем, что on_start вызывается первым — но on_init идёт раньше
 
     ПРАВИЛЬНО:
-        Понимать, что on_init (driver.connect) → on_start (telemetry, keepalive)
+        Понимать, что on_init (driver.connect) → on_start (keepalive, hooks)
     """
     driver = MockHardwareDriver(latency_range=(0.001, 0.005))
     dev = LifecycleTracker(driver=driver)
@@ -91,16 +91,16 @@ def test_on_init_before_on_start():
         assert driver.connected, "Драйвер должен быть подключён после on_init"
 
     asyncio.run(_check())
-    print("[OK] 1. on_init (driver.connect) вызывается ДО on_start (telemetry/keepalive)")
+    print("[OK] 1. on_init (driver.connect) вызывается ДО on_start (keepalive/hooks)")
 
 
 def test_slow_driver_blocks_telemetry():
-    """Если подключение драйвера медленное, телеметрия не стартует до завершения.
+    """Если подключение драйвера медленное, on_start не вызывается до завершения.
 
     on_init ожидает await driver.connect(). Если connect() медленный,
-    on_start (и телеметрия) ждут завершения on_init.
+    on_start (keepalive, on_device_started) ждёт завершения on_init.
 
-    НЕПРАВИЛЬНО (если ожидается, что телеметрия стартует параллельно с подключением):
+    НЕПРАВИЛЬНО (если ожидается, что on_start стартует параллельно с подключением):
         # Думаем, что on_init и on_start работают параллельно — но они последовательны
 
     ПРАВИЛЬНО:
@@ -134,7 +134,7 @@ def test_slow_driver_blocks_telemetry():
         assert init_end_time < start_call_time, "on_init должен завершиться до on_start"
 
     asyncio.run(_check())
-    print("[OK] 2-3. Медленный драйвер блокирует старт телеметрии (on_init → on_start последовательно)")
+    print("[OK] 2-3. Медленный драйвер блокирует старт on_start (on_init → on_start последовательно)")
 
 
 # =====================================================================
@@ -143,7 +143,7 @@ def test_slow_driver_blocks_telemetry():
 
 class ReinitDevice(Device):
     """Устройство для тестирования reinitialize."""
-    temperature: float = telemetry(default=0.0, unit="°C", freq="1s")
+    temperature: float = telemetry(default=0.0, unit="°C")
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -177,7 +177,7 @@ def test_reinitialize_driver_failure_skips_on_start():
         1. on_stop (остановка текущих задач)
         2. driver.connect() (переподключение)
         3. Если connect падает → raise, on_start НЕ вызывается
-        4. Если connect успешен → on_start (перезапуск телеметрии)
+        4. Если connect успешен → on_start (перезапуск keepalive)
 
     НЕПРАВИЛЬНО (если ожидается, что on_start вызывается даже при ошибке):
         await dev.reinitialize()  # Драйвер упал, но on_start всё равно вызван?
@@ -225,7 +225,7 @@ def test_reinitialize_driver_failure_skips_on_start():
 
 class ShutdownOrderDevice(Device):
     """Устройство для тестирования порядка shutdown."""
-    temperature: float = telemetry(default=0.0, unit="°C", freq="1s")
+    temperature: float = telemetry(default=0.0, unit="°C")
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -362,66 +362,23 @@ def test_app_property_raises_before_attach():
 
 
 # =====================================================================
-# 8. _get_field_value: default для state/config, None для telemetry/event
+# 8. Хендлы state/telemetry возвращают default до первой записи
 # =====================================================================
 
-class FieldValueInconsistency(Device):
-    """Демонстрация несоответствия _get_field_value для разных kinds."""
+class FieldDefaultsDevice(Device):
+    """Демонстрация defaults через handle.get() для разных kinds."""
     state_field: int = state(default=42)
     config_field: str = config(default="default_cfg")
-    telemetry_field: float = telemetry(default=25.0, unit="°C", freq="5s")
+    telemetry_field: float = telemetry(default=25.0, unit="°C")
 
 
-def test_get_field_value_inconsistency():
-    """_get_field_value возвращает default для state/config, None для telemetry/event.
-
-    Если поле не было установлено (нет в __dict__):
-        - state/config → возвращает field.default
-        - telemetry/event → возвращает None
-
-    Это несоответствие может привести к неожиданному None для telemetry.
-
-    НЕПРАВИЛЬНО (если ожидается, что telemetry возвращает default):
-        val = dev._get_field_value("telemetry_field")
-        # Ожидаем 25.0 (default) — но получаем None!
-
-    ПРАВИЛЬНО:
-        Понимать, что _get_field_value возвращает None для telemetry/event,
-        даже если у поля есть default. Используйте getattr напрямую для default.
-    """
-    dev = FieldValueInconsistency()
-
-    # state_field: _get_field_value возвращает default (42)
-    # После _apply_defaults, state_field уже в __dict__ со значением 42
-    val = dev._get_field_value("state_field")
-    assert val == 42, f"state_field через _get_field_value: {val} (ожидаем 42)"
-
-    # config_field: тоже в __dict__ после _apply_defaults
-    val = dev._get_field_value("config_field")
-    assert val == "default_cfg", f"config_field: {val}"
-
-    # telemetry_field: _apply_defaults устанавливает в __dict__, НО
-    # _get_field_value проверяет kind: для telemetry возвращает None если
-    # значения нет в __dict__. Проверим логику:
-    field = FieldValueInconsistency.Kamio_FIELDS["telemetry_field"]
-    # Если значение есть в __dict__, getattr вернёт его
-    # Если НЕТ в __dict__, _get_field_value вернёт None для telemetry
-    # Удалим из __dict__, чтобы проверить fallback
-    del dev.__dict__["telemetry_field"]
-    val = dev._get_field_value("telemetry_field")
-    assert val is None, (
-        f"telemetry_field без __dict__: {val} (ожидаем None, не default={field.default})"
-    )
-
-    # Для сравнения: state без __dict__ возвращает default
-    del dev.__dict__["state_field"]
-    val = dev._get_field_value("state_field")
-    assert val == 42, (
-        f"state_field без __dict__: {val} (ожидаем default=42, не None)"
-    )
-
-    print("[OK] 8. _get_field_value: state/config → default; telemetry/event → None (несоответствие)")
-
+def test_field_defaults():
+    """State и telemetry handle возвращают default до первой записи."""
+    dev = FieldDefaultsDevice()
+    assert dev.state_field.get() == 42
+    assert dev.config_field == "default_cfg"
+    assert dev.telemetry_field.get() == 25.0
+    print("[OK] 8. State и telemetry handle возвращают default")
 
 # =====================================================================
 # 9. DeviceMeta: поля из баз в порядке MRO, дочерний переопределяет родительский
@@ -572,7 +529,7 @@ def main():
     test_shutdown_normal_order()
     test_app_setter_warns_on_reattach()
     test_app_property_raises_before_attach()
-    test_get_field_value_inconsistency()
+    test_field_defaults()
     test_metaclass_inheritance_and_override()
     test_field_override_different_type_warns()
     test_unresolvable_field_annotation_fails()

@@ -22,7 +22,7 @@ MQTT-слой kamio построен на gmqtt и имеет множество
     gmqtt public API + kamio adapter:
       5. reconnect настраивается через публичные client.reconnect_delay /
          client.reconnect_retries; единственные добавляемые атрибуты —
-         client._kamio_wait_for_suback / _kamio_wait_for_unsuback.
+         client.kamio_wait_for_suback / kamio_wait_for_unsuback.
          На приватные атрибуты gmqtt полагаться нельзя — их нет в 0.8.
 
     Reconnect:
@@ -94,8 +94,8 @@ class MockMqttClient:
         self._on_unsubscribe = None
 
         # kamio adapter methods (устанавливаются MqttConnection)
-        self._kamio_wait_for_suback = None
-        self._kamio_wait_for_unsuback = None
+        self.kamio_wait_for_suback = None
+        self.kamio_wait_for_unsuback = None
 
     def subscribe(self, topic: str, qos: int = 0) -> int:
         self._sub_counter += 1
@@ -272,17 +272,17 @@ async def demo_gmqtt_monkey_patching():
     ), "reconnect_delay инициализирован минимальной задержкой"
     assert mqtt.client.reconnect_retries == -1, "-1 = unlimited retries (UNLIMITED_RECONNECTS)"
 
-    # _kamio_wait_for_* — единственные добавляемые атрибуты: явный контракт
+    # kamio_wait_for_* — единственные добавляемые атрибуты: явный контракт
     # адаптера, через который BaseNode ждёт SUBACK/UNSUBACK.
-    assert hasattr(mqtt.client, "_kamio_wait_for_suback"), "_kamio_wait_for_suback установлен"
-    assert hasattr(mqtt.client, "_kamio_wait_for_unsuback"), "_kamio_wait_for_unsuback установлен"
+    assert hasattr(mqtt.client, "kamio_wait_for_suback"), "kamio_wait_for_suback установлен"
+    assert hasattr(mqtt.client, "kamio_wait_for_unsuback"), "kamio_wait_for_unsuback установлен"
 
     print(f"  client.reconnect_delay = {mqtt.client.reconnect_delay}")
     print(f"  client.reconnect_retries = {mqtt.client.reconnect_retries} (-1 = unlimited)")
-    print(f"  client._kamio_wait_for_suback = {mqtt.client._kamio_wait_for_suback}")
-    print(f"  client._kamio_wait_for_unsuback = {mqtt.client._kamio_wait_for_unsuback}")
+    print(f"  client.kamio_wait_for_suback = {mqtt.client.kamio_wait_for_suback}")
+    print(f"  client.kamio_wait_for_unsuback = {mqtt.client.kamio_wait_for_unsuback}")
 
-    # ПОДВОХ: _kamio_* — контракт Kamio, стабилен; полагаться на приватные
+    # ПОДВОХ: kamio_* — контракт Kamio, стабилен; полагаться на приватные
     # атрибуты gmqtt (_reconnect_delay и пр.) нельзя — их нет в 0.8.
     print("  ВНИМАНИЕ: не полагайтесь на приватные атрибуты gmqtt — используйте")
     print("  публичные reconnect_delay / reconnect_retries")
@@ -377,8 +377,8 @@ async def demo_start_silent_if_running():
     async def _noop_wait(mid, timeout=10.0):
         pass
 
-    mqtt._kamio_wait_for_suback = _noop_wait
-    mqtt._kamio_wait_for_unsuback = _noop_wait
+    mqtt.kamio_wait_for_suback = _noop_wait
+    mqtt.kamio_wait_for_unsuback = _noop_wait
 
     node = BaseNode("device1", mqtt)
     await node.start()
@@ -403,7 +403,7 @@ async def demo_start_silent_if_running():
 
 
 # ============================================================================
-# 8. _is_running=True even if subscriptions failed
+# 8. start() raises on failed subscriptions — node stays stopped
 # ============================================================================
 
 
@@ -421,8 +421,8 @@ async def demo_running_flag_despite_failed_subs():
     async def _noop_wait(mid, timeout=10.0):
         pass
 
-    mqtt._kamio_wait_for_suback = _noop_wait
-    mqtt._kamio_wait_for_unsuback = _noop_wait
+    mqtt.kamio_wait_for_suback = _noop_wait
+    mqtt.kamio_wait_for_unsuback = _noop_wait
 
     node = BaseNode("device1", mqtt)
 
@@ -501,8 +501,8 @@ async def demo_target_fallback_routing():
     async def _noop_wait(mid, timeout=10.0):
         pass
 
-    mqtt._kamio_wait_for_suback = _noop_wait
-    mqtt._kamio_wait_for_unsuback = _noop_wait
+    mqtt.kamio_wait_for_suback = _noop_wait
+    mqtt.kamio_wait_for_unsuback = _noop_wait
     node = BaseNode("device1", mqtt)
     node._loop = asyncio.get_running_loop()
     node._is_running = True
@@ -597,8 +597,8 @@ async def demo_device_node_handler_exception():
     async def _noop_wait(mid, timeout=10.0):
         pass
 
-    mqtt._kamio_wait_for_suback = _noop_wait
-    mqtt._kamio_wait_for_unsuback = _noop_wait
+    mqtt.kamio_wait_for_suback = _noop_wait
+    mqtt.kamio_wait_for_unsuback = _noop_wait
 
     node = DeviceNode("device1", mqtt)
     node._loop = asyncio.get_running_loop()
@@ -647,8 +647,8 @@ async def demo_on_stop_raises_super_never_called():
     async def _noop_wait(mid, timeout=10.0):
         pass
 
-    mqtt._kamio_wait_for_suback = _noop_wait
-    mqtt._kamio_wait_for_unsuback = _noop_wait
+    mqtt.kamio_wait_for_suback = _noop_wait
+    mqtt.kamio_wait_for_unsuback = _noop_wait
 
     # Устройство, у которого on_stop падает
     from kamio import Device, state

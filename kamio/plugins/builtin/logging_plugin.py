@@ -21,9 +21,9 @@ class _QueueHandler(logging.handlers.QueueHandler):
     """
 
     def prepare(self, record: logging.LogRecord) -> logging.LogRecord:
-        record = super().prepare(record)
-        record.stack_info = None
-        return record
+        prepared: logging.LogRecord = super().prepare(record)
+        prepared.stack_info = None
+        return prepared
 
 
 class LoggingPlugin(Plugin):
@@ -136,14 +136,16 @@ class LoggingPlugin(Plugin):
         for event_type in _EVENTS:
             ctx.subscribe(event_type, self._log_event)
 
-    def _log_event(self, data: dict) -> None:
+    def _log_event(self, envelope: dict) -> None:
         """Log an event. Called from the event bus — kept synchronous for speed.
 
-        The file write happens on the QueueListener thread; on the loop this
-        is only an in-memory enqueue.
+        The bus delivers ``{"type", "ts", "data"}`` envelopes; the payload
+        lives under ``envelope["data"]``.  The file write happens on the
+        QueueListener thread; on the loop this is only an in-memory enqueue.
         """
         if not self.logger.isEnabledFor(self._event_level):
             return
+        data = envelope.get("data", {}) if isinstance(envelope, dict) else {}
         self.logger.log(
             self._event_level,
             "event received: %s",

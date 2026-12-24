@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import difflib
 import logging
 from dataclasses import dataclass, field
-from typing import Any, FrozenSet, Iterable, Literal, Optional
+from typing import Any, FrozenSet, Iterable, Literal, Optional, Protocol, overload
+
+from kamio.errors import ValidationError
 
 _logger = logging.getLogger("Kamio.fields")
 
@@ -21,7 +24,6 @@ class Field:
         python_type: Inferred Python type (set by metaclass).
         description: Human-readable description shown in schemas.
         unit:        Physical unit string, e.g. ``"°C"``, ``"W"`` (telemetry only).
-        freq:        Sampling frequency string, e.g. ``"5s"``, ``"500ms"`` (telemetry only).
         default:     Default value applied on device creation.
         writable:    Whether the field can be set via ``handle_state``.
         min:         Minimum allowed numeric value (inclusive).
@@ -38,7 +40,6 @@ class Field:
 
     # Telemetry specific
     unit: str = ""
-    freq: str = ""
 
     # State specific
     default: Any = None
@@ -52,12 +53,209 @@ class Field:
 
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    def validate(self, value: Any) -> Any:
+        """Validate ``value`` against this field's constraints.
+
+        Applies choices → type coercion → min/max in that order and returns
+        the (possibly coerced) value.  This is the single implementation used
+        by :meth:`Device.handle_state`, ``handle_config``, constructor kwargs
+        and the class-definition default check — the rules below are exactly
+        the runtime contract:
+
+        - ``choices`` membership is checked before coercion.
+        - ``bool`` fields accept only real ``bool`` values; ``bool`` values
+          are never coerced into non-bool fields (``bool("x")`` is a classic
+          silent-True trap, and ``bool`` is a subclass of ``int``).
+        - Other concrete ``python_type`` values coerce where possible
+          (``"42"`` → ``42`` for an ``int`` field) and reject the rest.
+        - ``min``/``max`` compare numerically, coercing ``int``/``float``/
+          numeric strings; un-coercible values skip the range check.
+
+        Raises:
+            ValidationError: if the value fails any declared constraint.
+        """
+        if self.choices and value not in self.choices:
+            raise ValidationError(
+                f"Invalid value for {self.name}: {value}. Must be one of {self.choices}",
+                field=self.name,
+                value=value,
+            )
+
+        python_type = self.python_type
+        if isinstance(python_type, type):
+            if python_type is bool:
+                if not isinstance(value, bool):
+                    raise ValidationError(
+                        f"Invalid type for {self.name}: expected bool, got {value!r}",
+                        field=self.name,
+                        value=value,
+                    )
+            elif value is not None:
+                if isinstance(value, bool):
+                    raise ValidationError(
+                        f"Invalid type for {self.name}: expected "
+                        f"{python_type.__name__}, got bool {value!r}",
+                        field=self.name,
+                        value=value,
+                    )
+                if not isinstance(value, python_type):
+                    try:
+                        value = python_type(value)
+                    except (TypeError, ValueError) as e:
+                        raise ValidationError(
+                            f"Invalid type for {self.name}: expected "
+                            f"{python_type.__name__}, got {value!r}",
+                            field=self.name,
+                            value=value,
+                        ) from e
+
+        numeric_value: Optional[float] = None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            numeric_value = float(value)
+        elif isinstance(value, str):
+            try:
+                numeric_value = float(value)
+            except ValueError:
+                pass
+
+        if self.min is not None and numeric_value is not None and numeric_value < self.min:
+            raise ValidationError(
+                f"Value for {self.name} is too low: {value} < {self.min}",
+                field=self.name,
+                value=value,
+            )
+        if self.max is not None and numeric_value is not None and numeric_value > self.max:
+            raise ValidationError(
+                f"Value for {self.name} is too high: {value} > {self.max}",
+                field=self.name,
+                value=value,
+            )
+        return value
+
+
+def _warn_suspicious_kwargs(helper: str, known: FrozenSet[str], metadata: dict) -> None:
+    """Warn about ``**metadata`` keys that look like misspelled parameters.
+
+    ``**metadata`` is a legitimate extension point (e.g. ``driver_params``,
+    ``min_frequency``), so unknown keys must not be rejected — but a key one
+    or two characters off a real parameter (``writablee``, ``defualt``) is
+    almost always a typo and currently lands in ``Field.metadata`` silently.
+    """
+    if not metadata:
+        return
+    for key in metadata:
+        close = difflib.get_close_matches(key, known, n=1, cutoff=0.8)
+        if close:
+            _logger.warning(
+                f"{helper}() got unexpected kwarg {key!r} — did you mean {close[0]!r}? "
+                f"The value was stored in Field.metadata."
+            )
+
+
+# Parameters accepted by at least one field helper — the typo candidates.
+_KNOWN_FIELD_KWARGS: FrozenSet[str] = frozenset(
+    {
+        "default", "writable", "description", "min", "max", "choices",
+        "required", "unit", "freq",
+    }
+)
+
+
+class _FieldOwner(Protocol):
+    def _get_field_value(self, field_name: str) -> Any:
+        raise NotImplementedError
+
+    async def set_state(self, data: dict) -> dict:
+        raise NotImplementedError
+
+    async def publish_telemetry(self, data: dict) -> None:
+        raise NotImplementedError
+
+
+class StateHandle:
+    def __init__(self, device: _FieldOwner, name: str) -> None:
+        self._device = device
+        self._name = name
+
+    def get(self) -> Any:
+        """Read this device's state. For another device use ``ctx.get_state(device_id, field)``."""
+        return self._device._get_field_value(self._name)
+
+    async def set(self, value: Any) -> None:
+        """Set this device's state. For another device use ``await ctx.set_state(device_id, field=value)``."""
+        await self._device.set_state({self._name: value})
+
+
+class TelemetryHandle:
+    def __init__(self, device: _FieldOwner, name: str) -> None:
+        self._device = device
+        self._name = name
+
+    def get(self) -> Any:
+        """Read the last supplied value or the field default."""
+        return self._device._get_field_value(self._name)
+
+    async def publish(self, value: Any) -> None:
+        """Record and publish a sample."""
+        await self._device.publish_telemetry({self._name: value})
+
+
+@dataclass(frozen=True)
+class State(Field):
+    """State declaration with explicit local reads and writes."""
+
+    kind: Literal["telemetry", "state", "event", "config"] = "state"
+
+    @overload
+    def __get__(self, device: None, owner: type | None = None) -> State:
+        raise NotImplementedError  # pragma: no cover - typing stub, never runs
+
+    @overload
+    def __get__(self, device: _FieldOwner, owner: type | None = None) -> StateHandle:
+        raise NotImplementedError  # pragma: no cover - typing stub, never runs
+
+    def __get__(self, device: _FieldOwner | None, owner: type | None = None) -> State | StateHandle:
+        return self if device is None else StateHandle(device, self.name)
+
+    def __set__(self, device: _FieldOwner, value: Any) -> None:
+        raise AttributeError(
+            f"Cannot assign directly to state field '{self.name}'. Inside this device use "
+            f"'await self.{self.name}.set(value)'; from another device or rule use "
+            f"'await ctx.set_state(device_id, {self.name}=value)'."
+        )
+
+
+@dataclass(frozen=True)
+class Telemetry(Field):
+    """Telemetry declaration with explicit sample publication."""
+
+    kind: Literal["telemetry", "state", "event", "config"] = "telemetry"
+    writable: bool = False
+
+    @overload
+    def __get__(self, device: None, owner: type | None = None) -> Telemetry:
+        raise NotImplementedError  # pragma: no cover - typing stub, never runs
+
+    @overload
+    def __get__(self, device: _FieldOwner, owner: type | None = None) -> TelemetryHandle:
+        raise NotImplementedError  # pragma: no cover - typing stub, never runs
+
+    def __get__(
+        self, device: _FieldOwner | None, owner: type | None = None
+    ) -> Telemetry | TelemetryHandle:
+        return self if device is None else TelemetryHandle(device, self.name)
+
+    def __set__(self, device: _FieldOwner, value: Any) -> None:
+        raise AttributeError(
+            f"Cannot assign directly to telemetry field '{self.name}'. "
+            f"Use 'await self.{self.name}.publish(value)'."
+        )
+
 
 def telemetry(
     default: Any = None,
     *,
     unit: str = "",
-    freq: str = "",
     description: str = "",
     min: Optional[float] = None,
     max: Optional[float] = None,
@@ -68,13 +266,12 @@ def telemetry(
     Declare a read-only telemetry field on a :class:`Device`.
 
     Telemetry represents data *produced* by the device (sensor readings,
-    counters, etc.).  It is published to MQTT automatically at the
-    specified frequency and cannot be set via ``handle_state``.
+    counters, etc.). Use ``await self.<field>.publish(value)`` to send a sample.
+    It cannot be set via ``handle_state``.
 
     Args:
         default:     Initial value before the first real reading.
         unit:        Physical unit string, e.g. ``"°C"``, ``"lux"``.
-        freq:        Publish frequency, e.g. ``"5s"``, ``"500ms"``, ``"1m"``.
         description: Human-readable field description.
         min:         Lower bound for validation warnings.
         max:         Upper bound for validation warnings.
@@ -84,15 +281,16 @@ def telemetry(
     Example::
 
         class EnvSensor(Device):
-            temperature: float = telemetry(default=0.0, unit="°C", freq="10s")
-            humidity:    float = telemetry(default=0.0, unit="%",  freq="10s")
+            temperature: float = telemetry(default=0.0, unit="°C")
+            humidity:    float = telemetry(default=0.0, unit="%")
     """
-    return Field(
-        kind="telemetry",
+    if "freq" in metadata:
+        raise TypeError("telemetry() no longer accepts freq; use await self.<field>.publish(value)")
+    _warn_suspicious_kwargs("telemetry", _KNOWN_FIELD_KWARGS, metadata)
+    return Telemetry(
         default=default,
         writable=False,
         unit=unit,
-        freq=freq,
         description=description,
         min=min,
         max=max,
@@ -136,8 +334,8 @@ def state(
             brightness: int  = state(default=100, min=0, max=255, writable=True)
             mode:       str  = state(default="auto", choices=("auto", "manual"))
     """
-    return Field(
-        kind="state",
+    _warn_suspicious_kwargs("state", _KNOWN_FIELD_KWARGS, metadata)
+    return State(
         default=default,
         writable=writable,
         description=description,
@@ -165,10 +363,11 @@ def event(description: str = "", **metadata: Any) -> Any:
         class DoorSensor(Device):
             door_opened: None = event(description="Fires when door opens")
     """
+    _warn_suspicious_kwargs("event", _KNOWN_FIELD_KWARGS, metadata)
     return Field(kind="event", description=description, metadata=metadata)
 
 
-def config(default: Any = None, **metadata: Any) -> Any:
+def config(default: Any = None, *, description: str = "", **metadata: Any) -> Any:
     """
     Declare a configuration field on a :class:`Device`.
 
@@ -177,8 +376,9 @@ def config(default: Any = None, **metadata: Any) -> Any:
     ``device.handle_config()`` and are always writable.
 
     Args:
-        default:    Default value on device creation.
-        **metadata: Extra key-value pairs stored in :attr:`Field.metadata`.
+        default:     Default value on device creation.
+        description: Human-readable field description.
+        **metadata:  Extra key-value pairs stored in :attr:`Field.metadata`.
 
     Example::
 
@@ -186,77 +386,8 @@ def config(default: Any = None, **metadata: Any) -> Any:
             setpoint: float = config(default=22.0)
             unit:     str   = config(default="C")
     """
-    return Field(kind="config", default=default, writable=True, metadata=metadata)
-
-
-def parse_freq(freq: Any) -> float:
-    """
-    Parse a human-readable frequency string into seconds (float).
-
-    Supported suffixes: ``ms`` (milliseconds), ``s`` (seconds),
-    ``m`` (minutes), ``h`` (hours).  Plain numbers are treated as seconds.
-    ``None`` and empty string return ``0.0`` (treated as "telemetry disabled").
-
-    Args:
-        freq: Frequency value — a string like ``"5s"``, ``"500ms"``,
-              ``"1m"``, an ``int``/``float`` (already in seconds), or ``None``.
-
-    Returns:
-        Duration in seconds as a non-negative ``float``. ``0.0`` disables
-        telemetry for the field.
-
-    Raises:
-        ValueError: If ``freq`` is a non-empty string that cannot be parsed,
-                    or if the resulting duration is negative.
-
-    Examples::
-
-        parse_freq("500ms")  # → 0.5
-        parse_freq("5s")     # → 5.0
-        parse_freq("2m")     # → 120.0
-        parse_freq(10)       # → 10.0
-        parse_freq(None)     # → 0.0
-    """
-    if freq is None:
-        return 0.0
-
-    if isinstance(freq, (int, float)):
-        seconds = float(freq)
-        if seconds < 0:
-            raise ValueError(f"Frequency cannot be negative, got {freq!r}")
-        return seconds
-
-    if not isinstance(freq, str):
-        raise ValueError(f"Cannot parse frequency from {type(freq).__name__}: {freq!r}")
-
-    freq = freq.lower().strip()
-    if not freq:
-        return 0.0
-
-    multipliers = {
-        "ms": 1.0 / 1000.0,
-        "s": 1.0,
-        "m": 60.0,
-        "h": 3600.0,
-    }
-    for suffix, multiplier in multipliers.items():
-        if freq.endswith(suffix):
-            try:
-                seconds = float(freq[: -len(suffix)]) * multiplier
-            except ValueError:
-                raise ValueError(
-                    f"Failed to parse frequency {freq!r}: invalid numeric value before suffix {suffix!r}"
-                )
-            if seconds < 0:
-                raise ValueError(f"Frequency cannot be negative, got {freq!r}")
-            return seconds
-    try:
-        seconds = float(freq)
-    except ValueError:
-        raise ValueError(
-            f"Failed to parse frequency {freq!r}; expected numeric value with "
-            f"unit suffix 'ms', 's', 'm', 'h' (e.g. '500ms', '5s', '2m', '1h')"
-        )
-    if seconds < 0:
-        raise ValueError(f"Frequency cannot be negative, got {freq!r}")
-    return seconds
+    _warn_suspicious_kwargs("config", _KNOWN_FIELD_KWARGS, metadata)
+    return Field(
+        kind="config", default=default, writable=True,
+        description=description, metadata=metadata,
+    )

@@ -9,6 +9,53 @@ from typing import Any, ClassVar, Dict, Iterable, Optional, Tuple
 #: Transport commands shared by byte-stream drivers (Telnet, Serial, UDP).
 BYTE_TRANSPORT_COMMANDS: Tuple[str, ...] = ("send", "request")
 
+_SET_PREFIX = "set_"
+
+
+def parse_set_field(command_name: str) -> Optional[str]:
+    """Return the field name for a ``set_<field>`` command name, else ``None``.
+
+    This is the single place that defines the ``set_`` prefix convention used
+    by :meth:`Device.handle_command`, :class:`DeviceHandler` and drivers.
+    """
+    if command_name.startswith(_SET_PREFIX):
+        return command_name[len(_SET_PREFIX) :]
+    return None
+
+
+def set_command_name(field_name: str) -> str:
+    """Return the ``set_<field>`` command name for ``field_name``."""
+    return f"{_SET_PREFIX}{field_name}"
+
+
+class DriverResult(dict):
+    """Driver command/read result — a ``dict`` with named accessors.
+
+    Stays a plain ``dict`` (``isinstance(result, dict)`` holds and JSON
+    serialisation is unchanged) while offering ``.ok`` / ``.value`` /
+    ``.error`` for callers that prefer attribute access.
+
+    Recognised keys: ``status`` (``"ok"`` marks success), ``value`` (or
+    ``data`` as fallback) and ``error``.
+    """
+
+    @property
+    def ok(self) -> bool:
+        """True when the result reports ``status == "ok"``."""
+        return self.get("status") == "ok"
+
+    @property
+    def value(self) -> Any:
+        """The payload value: ``value`` key, falling back to ``data``."""
+        if "value" in self:
+            return self["value"]
+        return self.get("data")
+
+    @property
+    def error(self) -> Any:
+        """The ``error`` key, or ``None`` when absent."""
+        return self.get("error")
+
 
 def require_payload(params: Optional[Dict[str, Any]], command_name: str) -> Any:
     """Return ``params["payload"]`` or raise ``ValueError`` naming the command."""

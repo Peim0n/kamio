@@ -54,16 +54,16 @@ class SmartLight(Device):
     @command
     async def toggle(self):
         """Переключить питание. Возвращает новое состояние."""
-        self.power = not self.power
-        logger.info(f"  [SmartLight] toggle -> power={self.power}")
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        logger.info(f"  [SmartLight] toggle -> power={self.power.get()}")
+        return {"power": self.power.get()}
 
     @command
     async def set_brightness(self, value: int):
         """Установить яркость."""
-        self.brightness = max(0, min(255, int(value)))
-        logger.info(f"  [SmartLight] set_brightness({value}) -> brightness={self.brightness}")
-        return {"brightness": self.brightness}
+        await self.brightness.set(max(0, min(255, int(value))))
+        logger.info(f"  [SmartLight] set_brightness({value}) -> brightness={self.brightness.get()}")
+        return {"brightness": self.brightness.get()}
 
 
 # =====================================================================
@@ -80,14 +80,14 @@ class PresenceSensor(Device):
     @command
     async def simulate_motion(self):
         """Имитировать обнаружение движения."""
-        self.presence = True
-        self.last_motion = "now"
+        await self.presence.set(True)
+        await self.last_motion.set("now")
         logger.info(f"  [PresenceSensor] Движение обнаружено!")
 
         # Авто-сброс через 5 секунд
         async def auto_reset():
             await asyncio.sleep(5)
-            self.presence = False
+            await self.presence.set(False)
             logger.info(f"  [PresenceSensor] Движение сброшено")
 
         self.create_task(auto_reset(), name="presence_reset")
@@ -136,60 +136,61 @@ class LightController(Device):
             filter_fn=self._is_target_sensor_presence,
         )
         logger.info(
-            f"  [Controller] Подписка на {self.target_sensor_id}.presence -> {self.target_light_id}"
+            f"  [Controller] Подписка на {self.target_sensor_id.get()}.presence -> {self.target_light_id.get()}"
         )
 
     def _is_target_sensor_presence(self, data: Dict[str, Any]) -> bool:
         """Фильтр: только изменения поля presence на целевом датчике."""
-        return data.get("device_id") == self.target_sensor_id and data.get("field") == "presence"
+        return data.get("device_id") == self.target_sensor_id.get() and data.get("field") == "presence"
 
-    async def _on_sensor_state_changed(self, data: Dict[str, Any]):
+    async def _on_sensor_state_changed(self, env: Dict[str, Any]):
         """Обработчик изменения состояния датчика присутствия.
 
         Вызывается через EventBus при изменении PresenceSensor.presence.
+        Получает конверт {"type", "ts", "data"} — payload в env["data"].
         """
-        if not self.auto_mode:
+        if not self.auto_mode.get():
             logger.info("  [Controller] Авто-режим выключен, пропускаем")
             return
 
-        presence = data.get("new_value", False)
+        presence = env["data"].get("new_value", False)
 
         if presence:
             # Движение обнаружено — включаем свет через send_command
-            self.last_action = "turning_on"
-            logger.info(f"  [Controller] Движение -> отправляем toggle на {self.target_light_id}")
+            await self.last_action.set("turning_on")
+            logger.info(f"  [Controller] Движение -> отправляем toggle на {self.target_light_id.get()}")
 
             try:
                 # send_command() отправляет команду на другое устройство
                 # и ждёт ACK (подтверждение выполнения).
                 # Возвращает Envelope с результатом.
                 ack = await self.send_command(
-                    target_device_id=self.target_light_id,
+                    target_device_id=self.target_light_id.get(),
                     method="toggle",
                     params={},
                     timeout=5.0,
                 )
-                self.last_action = "sent_toggle"
+                await self.last_action.set("sent_toggle")
                 logger.info(
                     f"  [Controller] ACK получен: {ack.data if hasattr(ack, 'data') else ack}"
                 )
 
             except asyncio.TimeoutError:
-                self.last_action = "timeout"
-                logger.error(f"  [Controller] Таймаут: лампа {self.target_light_id} не ответила")
+                await self.last_action.set("timeout")
+                logger.error(f"  [Controller] Таймаут: лампа {self.target_light_id.get()} не ответила")
             except Exception as e:
-                self.last_action = "error"
+                await self.last_action.set("error")
                 logger.error(f"  [Controller] Ошибка send_command: {e}")
 
             # Читаем состояние лампы через app.devices
-            light = self.app.devices.get(self.target_light_id)
+            light = self.app.devices.get(self.target_light_id.get())
             if light:
                 snapshot = light.get_state_snapshot()
                 logger.info(f"  [Controller] Состояние лампы: {snapshot}")
 
         else:
             # Движение пропало — можно выключить свет
-            self.last_action = "idle"
+            await self.last_action.set("idle")
             logger.info(f"  [Controller] Движение прекратилось")
 
     @command
@@ -197,7 +198,7 @@ class LightController(Device):
         """Отправить команду set_brightness на целевую лампу через send_command."""
         try:
             ack = await self.send_command(
-                target_device_id=self.target_light_id,
+                target_device_id=self.target_light_id.get(),
                 method="set_brightness",
                 params={"value": value},
                 timeout=5.0,
@@ -231,26 +232,26 @@ class StateMonitor(Device):
     async def on_start(self, node):
         """Запуск периодического мониторинга."""
         self.create_task(self._monitor_loop(), name="monitor_loop")
-        logger.info(f"  [Monitor] Запущен мониторинг устройства {self.monitored_device_id}")
+        logger.info(f"  [Monitor] Запущен мониторинг устройства {self.monitored_device_id.get()}")
 
     async def _monitor_loop(self):
         """Периодически читает снимки отслеживаемого устройства."""
         while self.node and self.node.is_running:
             await asyncio.sleep(5)
 
-            target = self.app.devices.get(self.monitored_device_id)
+            target = self.app.devices.get(self.monitored_device_id.get())
             if not target:
                 continue
 
             # --- get_state_snapshot() ---
             # Возвращает словарь {field_name: value} только для state-полей
             state_snap = target.get_state_snapshot()
-            logger.info(f"  [Monitor] {self.monitored_device_id} state: {state_snap}")
+            logger.info(f"  [Monitor] {self.monitored_device_id.get()} state: {state_snap}")
 
             # --- get_full_snapshot() ---
             # Возвращает все поля: state + config + telemetry
             full_snap = target.get_full_snapshot()
-            logger.info(f"  [Monitor] {self.monitored_device_id} full: {full_snap}")
+            logger.info(f"  [Monitor] {self.monitored_device_id.get()} full: {full_snap}")
 
             # --- request_state_sync() ---
             # Публикует текущие state-поля в MQTT (внеплановая синхронизация).
@@ -258,7 +259,7 @@ class StateMonitor(Device):
             # других подписчиков MQTT (например, Home Assistant).
             await target.request_state_sync()
             logger.info(
-                f"  [Monitor] request_state_sync() отправлен для {self.monitored_device_id}"
+                f"  [Monitor] request_state_sync() отправлен для {self.monitored_device_id.get()}"
             )
 
             # --- request_full_sync() ---
@@ -290,15 +291,15 @@ class CustomTopicListener(Device):
 
     async def on_start(self, node):
         """Регистрация callback на кастомный топик."""
-        if not self.target_topic:
+        if not self.target_topic.get():
             logger.warning("  [CustomListener] target_topic не задан")
             return
 
         # register_async_callback создаёт CustomNode, который подписывается
         # на указанный MQTT-топик и вызывает callback при получении сообщения.
         # Callback может быть sync или async; сигнатура: (topic, payload: bytes)
-        self.register_async_callback(self.target_topic, self._on_custom_message)
-        logger.info(f"  [CustomListener] Подписка на топик: {self.target_topic}")
+        self.register_async_callback(self.target_topic.get(), self._on_custom_message)
+        logger.info(f"  [CustomListener] Подписка на топик: {self.target_topic.get()}")
 
     async def _on_custom_message(self, topic: str, payload: bytes):
         """Callback для кастомного MQTT-топика.
@@ -312,15 +313,15 @@ class CustomTopicListener(Device):
         except UnicodeDecodeError:
             text = repr(payload)
 
-        self.last_payload = text[:200]  # Ограничиваем длину
-        self.message_count += 1
-        logger.info(f"  [CustomListener] {topic}: {text[:100]} (всего: {self.message_count})")
+        await self.last_payload.set(text[:200])  # Ограничиваем длину
+        await self.message_count.set(self.message_count.get() + 1)
+        logger.info(f"  [CustomListener] {topic}: {text[:100]} (всего: {self.message_count.get()})")
 
     async def on_stop(self, node):
         """Отписка от кастомного топика при остановке."""
-        if self.target_topic:
-            self.unregister_async_callback(self.target_topic)
-            logger.info(f"  [CustomListener] Отписка от топика: {self.target_topic}")
+        if self.target_topic.get():
+            self.unregister_async_callback(self.target_topic.get())
+            logger.info(f"  [CustomListener] Отписка от топика: {self.target_topic.get()}")
 
 
 # =====================================================================
@@ -419,7 +420,7 @@ async def main():
     await asyncio.sleep(2)
 
     # Проверяем состояние лампы
-    logger.info(f"Лампа power={light.power} (должна быть True после toggle)")
+    logger.info(f"Лампа power={light.power.get()} (должна быть True после toggle)")
 
     # --- Демонстрация: send_brightness через контроллер ---
     logger.info("=== send_command: set_brightness ===")
@@ -470,7 +471,7 @@ async def main():
     await light.handle_state({"brightness": 77})
     await asyncio.sleep(1)
     logger.info(
-        f"Listener message_count={listener.message_count}, last_payload={listener.last_payload[:80]}..."
+        f"Listener message_count={listener.message_count.get()}, last_payload={listener.last_payload.get()[:80]}..."
     )
 
     # --- Демонстрация: прямой доступ через app.devices ---
@@ -478,8 +479,8 @@ async def main():
     target_light = app.devices.get("living_light")
     if target_light:
         # Можно напрямую вызывать методы устройства
-        await target_light.handle_state({"power": False})
-        logger.info(f"Прямой доступ: light.power = {target_light.power}")
+        await app.set_state("living_light", power=False)
+        logger.info(f"Прямой доступ: light.power.get() = {app.get_state('living_light', 'power')}")
 
     # Ждём для наблюдения за монитором
     logger.info("=== Ожидание мониторинга (5s) ===")
@@ -625,9 +626,9 @@ async def demo_cross_device_rule_detailed(app, sensor, light, controller):
     logger.info("\n=== Демонстрация: cross-device rule подробно ===")
 
     # Показываем конфигурацию контроллера
-    logger.info(f"Контроллер: target_light_id={controller.target_light_id!r}")
-    logger.info(f"Контроллер: target_sensor_id={controller.target_sensor_id!r}")
-    logger.info(f"Контроллер: auto_mode={controller.auto_mode}")
+    logger.info(f"Контроллер: target_light_id={controller.target_light_id.get()!r}")
+    logger.info(f"Контроллер: target_sensor_id={controller.target_sensor_id.get()!r}")
+    logger.info(f"Контроллер: auto_mode={controller.auto_mode.get()}")
 
     # Шаг 1: датчик обнаруживает движение
     logger.info("\nШаг 1: Датчик обнаруживает движение (presence=True)...")
@@ -637,7 +638,7 @@ async def demo_cross_device_rule_detailed(app, sensor, light, controller):
     # Шаг 2: EventBus доставляет событие device_state_changed контроллеру
     logger.info("Шаг 2: EventBus доставляет событие контроллеру...")
     logger.info(
-        f"  (filter_fn проверяет device_id={controller.target_sensor_id!r} и field='presence')"
+        f"  (filter_fn проверяет device_id={controller.target_sensor_id.get()!r} и field='presence')"
     )
 
     # Шаг 3: Контроллер вызывает send_command на лампу
@@ -645,7 +646,7 @@ async def demo_cross_device_rule_detailed(app, sensor, light, controller):
     await asyncio.sleep(2)
 
     # Шаг 4: Лампа выполняет toggle и отправляет ACK
-    logger.info(f"Шаг 4: Лампа получила toggle, power={light.power}")
+    logger.info(f"Шаг 4: Лампа получила toggle, power={light.power.get()}")
     logger.info(f"  ACK отправлен обратно контроллеру")
 
     # Шаг 5: Сброс — датчик сбрасывает presence
@@ -653,8 +654,8 @@ async def demo_cross_device_rule_detailed(app, sensor, light, controller):
     await sensor.handle_state({"presence": False})
     await asyncio.sleep(1)
 
-    logger.info(f"Итоговое состояние: light.power={light.power}, sensor.presence={sensor.presence}")
-    logger.info(f"Контроллер last_action={controller.last_action!r}")
+    logger.info(f"Итоговое состояние: light.power.get()={light.power.get()}, sensor.presence.get()={sensor.presence.get()}")
+    logger.info(f"Контроллер last_action={controller.last_action.get()!r}")
 
 
 # =====================================================================
@@ -683,8 +684,8 @@ def demo_devices_iteration(app):
     light = app.devices.get("living_light")
     if light:
         logger.info(f"\nПрямой доступ к living_light:")
-        logger.info(f"  power = {light.power}")
-        logger.info(f"  brightness = {light.brightness}")
+        logger.info(f"  power = {light.power.get()}")
+        logger.info(f"  brightness = {light.brightness.get()}")
         logger.info(f"  device_type = {light.device_type()}")
         logger.info(f"  has driver = {light.driver is not None}")
         logger.info(f"  has node = {light.node is not None}")
@@ -716,15 +717,15 @@ async def demo_unregister_async_callback(app, listener):
     """
     logger.info("\n=== Демонстрация: unregister_async_callback ===")
 
-    target_topic = listener.target_topic
+    target_topic = listener.target_topic.get()
     logger.info(f"Listener подписан на: {target_topic}")
-    logger.info(f"  message_count до: {listener.message_count}")
+    logger.info(f"  message_count до: {listener.message_count.get()}")
 
     # Отправляем сообщение — listener должен получить
     logger.info("Отправляем тестовое сообщение...")
     app.mqtt_client.publish(target_topic, b"test_before_unregister", qos=1)
     await asyncio.sleep(1)
-    logger.info(f"  message_count после сообщения: {listener.message_count}")
+    logger.info(f"  message_count после сообщения: {listener.message_count.get()}")
 
     # Отписываем callback
     logger.info(f"Вызываем listener.unregister_async_callback('{target_topic}')...")
@@ -735,7 +736,7 @@ async def demo_unregister_async_callback(app, listener):
     logger.info("Отправляем сообщение после отписки...")
     app.mqtt_client.publish(target_topic, b"test_after_unregister", qos=1)
     await asyncio.sleep(1)
-    logger.info(f"  message_count после отписки: {listener.message_count} (не должно увеличиться)")
+    logger.info(f"  message_count после отписки: {listener.message_count.get()} (не должно увеличиться)")
 
 
 # =====================================================================
@@ -758,8 +759,8 @@ async def demo_reinitialize_with_driver(app, sensor):
 
     # Проверяем текущее состояние
     logger.info(f"До reinitialize:")
-    logger.info(f"  sensor.presence = {sensor.presence}")
-    logger.info(f"  sensor.last_motion = {sensor.last_motion!r}")
+    logger.info(f"  sensor.presence.get() = {sensor.presence.get()}")
+    logger.info(f"  sensor.last_motion.get() = {sensor.last_motion.get()!r}")
     logger.info(f"  sensor.driver = {sensor.driver}")
 
     # Вызываем reinitialize
@@ -774,8 +775,8 @@ async def demo_reinitialize_with_driver(app, sensor):
 
     # Проверяем состояние после
     logger.info(f"\nПосле reinitialize:")
-    logger.info(f"  sensor.presence = {sensor.presence}")
-    logger.info(f"  sensor.last_motion = {sensor.last_motion!r}")
+    logger.info(f"  sensor.presence.get() = {sensor.presence.get()}")
+    logger.info(f"  sensor.last_motion.get() = {sensor.last_motion.get()!r}")
 
     # reinitialize с драйвером, который не может переподключиться
     from kamio.drivers.mock import MockHardwareDriver

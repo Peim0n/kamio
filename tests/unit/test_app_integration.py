@@ -15,7 +15,7 @@ class Light(Device):
     @command
     async def turn_on(self):
         await self.handle_state({"power": True})
-        return {"power": self.power}
+        return {"power": self.power.get()}
 
 
 class MotionSensor(Device):
@@ -74,8 +74,10 @@ async def test_app_rule_cross_device():
     await app.add_device("hall", MotionSensor)
     sensor = app.devices["hall"]
     await sensor.handle_state({"motion": True})
-    assert await wait_until(lambda: any(d.get("motion") is True for d in triggered), timeout=2.0)
-    assert app.devices["living_room"].power is True
+    assert await wait_until(
+        lambda: any(d.get("hall", {}).get("motion") is True for d in triggered), timeout=2.0
+    )
+    assert app.get_state("living_room", "power") is True
 
 
 @pytest.mark.asyncio
@@ -85,7 +87,8 @@ async def test_event_bus_publish_and_subscribe():
     app.subscribe_event("custom_alert", lambda d: received.append(d))
     await app.publish_event("custom_alert", {"level": "critical"})
     assert await wait_until(lambda: len(received) == 1, timeout=2.0)
-    assert received[0]["level"] == "critical"
+    assert received[0]["type"] == "custom_alert"
+    assert received[0]["data"]["level"] == "critical"
 
 
 @pytest.mark.asyncio

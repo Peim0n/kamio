@@ -472,12 +472,12 @@ def test_lifecycle_run_catches_exception(mock_mqtt, caplog):
 # ---------------------------------------------------------------------------
 class LifeDevice(Device):
     power: bool = state(default=False, writable=True)
-    temp: float = telemetry(default=0.0, freq="")
+    temp: float = telemetry(default=0.0)
 
     @command
     async def toggle(self):
-        self.power = not self.power
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        return {"power": self.power.get()}
 
 
 @pytest.mark.asyncio
@@ -521,7 +521,7 @@ async def test_device_handle_state_applied():
     d = LifeDevice()
     result = await d.handle_state({"power": True})
     assert result == {"power": True}
-    assert d.power is True
+    assert d.power.get() is True
 
 
 @pytest.mark.asyncio

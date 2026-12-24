@@ -4,6 +4,8 @@ import json
 import logging
 from typing import TYPE_CHECKING
 
+from kamio.core import topics as mqtt_topics
+
 if TYPE_CHECKING:
     from .device import Device
 
@@ -46,9 +48,16 @@ class HADiscovery:
                 continue
 
             topic = f"{self.discovery_prefix}/{component}/{device_id}/{name}/config"
+            # Telemetry is published on /dt, state on /ds — pointing a sensor
+            # at /ds leaves it subscribed to a topic that never carries data.
+            state_topic = (
+                mqtt_topics.telemetry(device_id)
+                if field.kind == "telemetry"
+                else mqtt_topics.state(device_id)
+            )
             payload = {
                 "name": f"{device_id} {name}",
-                "state_topic": f"Kamio/v1/{device_id}/ds",
+                "state_topic": state_topic,
                 "value_template": f"{{{{ value_json.data.{name} }}}}",
                 "unique_id": f"{device_id}_{name}",
                 # HA expects plain "online"/"offline" payloads on the

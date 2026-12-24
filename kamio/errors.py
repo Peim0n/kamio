@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 """Typed error hierarchy for Kamio.
 
 Every public error inherits from :class:`KamioError` *and* from the builtin
@@ -8,7 +6,16 @@ so existing ``except`` clauses keep working while callers — including
 programmatic agents — can match a specific, stable error type.
 """
 
+from __future__ import annotations
+
+import asyncio
 from typing import Any, Optional
+
+# Python >= 3.11 made asyncio.TimeoutError an alias of the builtin
+# TimeoutError; on older interpreters they are distinct classes and both
+# bases are needed to satisfy either ``except`` clause.  dict.fromkeys
+# deduplicates them, so the alias collapses to a single base on >= 3.11.
+_TIMEOUT_BASES = tuple(dict.fromkeys((TimeoutError, asyncio.TimeoutError)))
 
 
 class KamioError(Exception):
@@ -40,5 +47,5 @@ class PolicyError(KamioError, RuntimeError):
     """An operation was rejected by an application policy (guardrail)."""
 
 
-class KamioTimeoutError(KamioError, TimeoutError):
+class KamioTimeoutError(KamioError, *_TIMEOUT_BASES):  # type: ignore[misc]
     """An operation exceeded its deadline (ACK wait, connection, RPC)."""

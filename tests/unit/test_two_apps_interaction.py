@@ -14,7 +14,7 @@ class Switch(Device):
     @command
     async def turn_on(self):
         await self.handle_state({"power": True})
-        return {"power": self.power}
+        return {"power": self.power.get()}
 
 
 @pytest.mark.asyncio
@@ -50,13 +50,13 @@ async def test_two_apps_state_sync_propagates_via_broker():
         await app1.add_device("sw", Switch)
         await app2.add_device("sw", Switch)
 
-        assert app2.devices["sw"].power is False
+        assert app2.get_state("sw", "power") is False
 
         device1 = app1.devices["sw"]
         await device1.handle_state({"power": True})
         await device1.request_state_sync()
 
-        assert await wait_until(lambda: app2.devices["sw"].power is True, timeout=5.0)
+        assert await wait_until(lambda: app2.get_state("sw", "power") is True, timeout=5.0)
     finally:
         await app1.stop()
         await app2.stop()
@@ -74,12 +74,12 @@ async def test_two_apps_command_from_app1_to_app2_device():
         await app1.add_device("ctrl", Switch)
         await app2.add_device("light", Switch)
 
-        assert app2.devices["light"].power is False
+        assert app2.get_state("light", "power") is False
 
         controller = app1.devices["ctrl"]
         await controller.send_command("light", "turn_on", {})
 
-        assert await wait_until(lambda: app2.devices["light"].power is True, timeout=5.0)
+        assert await wait_until(lambda: app2.get_state("light", "power") is True, timeout=5.0)
     finally:
         await app1.stop()
         await app2.stop()
@@ -97,7 +97,7 @@ async def test_two_apps_different_devices_do_not_interact():
         await app1.add_device("sw", Switch)
         await app2.add_device("other", Switch)
 
-        assert app2.devices["other"].power is False
+        assert app2.get_state("other", "power") is False
 
         await app1.devices["sw"].handle_state({"power": True})
         await app1.devices["sw"].request_state_sync()
@@ -107,7 +107,7 @@ async def test_two_apps_different_devices_do_not_interact():
         for _ in range(20):
             await asyncio.sleep(0)
 
-        assert app2.devices["other"].power is False
+        assert app2.get_state("other", "power") is False
     finally:
         await app1.stop()
         await app2.stop()

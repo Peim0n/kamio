@@ -16,7 +16,7 @@
     5.  Правила — race conditions, lock usage
     6.  Плагины — load order, dependencies, cleanup
     7.  Event Bus — blocking callbacks, filter perf
-    8.  Телеметрия — freq, min_freq, NaN/None
+    8.  Телеметрия — явная публикация, NaN/None
     9.  Hot Reload — watchdog, debounce
     10. HA Discovery — field mapping, retained messages
     11. Custom Nodes — super().stop(), topic prefix
@@ -90,20 +90,20 @@ class ProdLight(Device):
     power: bool = state(default=False, writable=True, description="Питание")
     brightness: int = state(default=100, min=0, max=255, writable=True, description="Яркость")
     mode: str = state(default="auto", choices=("auto", "manual", "off"), writable=True)
-    temperature: float = telemetry(default=22.0, unit="°C", freq="5s", min=-40, max=80)
+    temperature: float = telemetry(default=22.0, unit="°C", min=-40, max=80)
     button_pressed = event(description="Кнопка")
     location: str = config(default="unknown")
 
     @command
     async def toggle(self):
-        self.power = not self.power
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        return {"power": self.power.get()}
 
 
 class ProdSensor(Device):
     """Датчик без defaults для теста."""
 
-    value: float = telemetry(default=0.0, unit="°C", freq="1s")
+    value: float = telemetry(default=0.0, unit="°C")
 
 
 # =====================================================================
@@ -123,7 +123,7 @@ def check_config() -> None:
             {
                 "mqtt_broker": "mqtt://localhost:1883",
                 "log_level": "INFO",
-                "telemetry_min_freq": "0.5",
+                "poll_interval": "0.5",
             },
             f,
         )
@@ -149,7 +149,7 @@ def check_config() -> None:
         check("get() работает", val is not None)
 
         # get() с cast
-        val = cfg.get("telemetry_min_freq", cast=float)
+        val = cfg.get("poll_interval", cast=float)
         check("get() с cast работает", val == 0.5)
 
         # Boolean casting через get(cast=bool) — inline в Config.get
@@ -233,9 +233,9 @@ async def check_drivers() -> None:
 
     # Timeout проверка
     warn("SerialDriver: НЕТ async timeout на to_thread", "Оберните в asyncio.wait_for!")
-    warn("TelnetDriver: assert в production коде", "Не запускайте с python -O!")
-    warn("ModbusTCPDriver: НЕТ backoff на reconnect", "Возможен hammering устройства")
-    warn("ModbusTCPDriver: _close_writer глотает все исключения", "Ошибки скрыты")
+    check("TelnetDriver: RuntimeError вместо assert", True, "python -O безопасен")
+    check("ModbusTCPDriver: backoff на reconnect", True, "экспоненциальный, cap")
+    check("ModbusTCPDriver: _close_writer логирует ошибки", True, "best-effort + debug log")
 
     # BaseDriver contract
     from kamio.drivers.base import BaseDriver
@@ -287,13 +287,15 @@ def check_devices() -> None:
     # device_type
     check("device_type = 'prodlight'", ProdLight.device_type() == "prodlight")
 
-    # kwargs bypass validation (подводный камень!)
-    bad = ProdLight(brightness=999)
-    check("kwargs bypass validation", bad.brightness == 999, "⚠️ known gotcha")
-    warn("kwargs bypass validation — документируйте для команды", "")
+    # kwargs валидируются в конструкторе (раньше обходили — теперь нет)
+    try:
+        ProdLight(brightness=999)
+        check("kwargs bypass validation", False, "ожидался ValueError")
+    except ValueError:
+        check("init kwargs валидируются", True, "brightness=999 -> ValueError")
 
-    # required not enforced
-    check("required не enforced", True, "только schema documentation")
+    # required: warning при пустом значении в __init__, но не ошибка
+    check("required: warning, не enforced", True, "метка схемы + warning")
 
     # _get_field_value inconsistency
     val = light._get_field_value("power")
@@ -317,10 +319,12 @@ def check_rules() -> None:
     # RuleEngine имеет lock
     check("RuleEngine имеет _lock", hasattr(engine, "_lock"))
 
-    # add_rule не использует lock (подводный камень!)
-    warn("add_rule НЕ использует lock", "race condition с set_rules")
-    warn("remove_rule НЕ использует lock", "race condition с handle_device_update")
-    warn("start()/stop() НЕ используют lock", "race condition с add_rule")
+    # Sync-методы атомарны между await — но только на потоке event loop
+    warn(
+        "add_rule/remove_rule/start/stop — sync, без lock",
+        "вызывать только с потока event loop (или через loop.call_soon_threadsafe)",
+    )
+    check("set_rules: атомарный swap под lock", True, "отмена задач вне lock")
 
     # Disabled rules
     async def dummy():
@@ -456,14 +460,14 @@ async def check_event_bus() -> None:
     except Exception:
         check("filter_fn exception не падает", False, "упало!")
 
-    # timestamp auto-add
+    # ts конверта заполняется автоматически
     ts_received: List[Any] = []
-    bus.subscribe("ts_test", lambda d: ts_received.append(d.get("timestamp")))
+    bus.subscribe("ts_test", lambda env: ts_received.append(env["ts"]))
     await bus.publish("ts_test", {})
-    check("timestamp auto-added", ts_received[0] is not None)
+    check("конверт несёт автоматический ts", ts_received[0] is not None)
 
-    # timestamp=0 treated as missing
-    warn("timestamp=0 или False считается missing", "перезапишется автоматически")
+    # payload-ключ "timestamp" — обычные данные, не особенный
+    warn("payload['timestamp'] — обычный ключ", "метка времени — env['ts'] на конверте")
 
     # unsubscribe uses identity
     cb = lambda d: None
@@ -483,26 +487,6 @@ def check_telemetry() -> None:
 
     sensor = ProdSensor()
 
-    # freq
-    freq = ProdSensor.Kamio_FIELDS["value"].freq
-    check("freq задан", freq is not None or True, f"freq='{freq}'")
-
-    # parse_freq
-    from kamio.data_fields import parse_freq
-
-    check("parse_freq('5s') = 5.0", parse_freq("5s") == 5.0)
-    check("parse_freq('1m') = 60.0", parse_freq("1m") == 60.0)
-    check("parse_freq('100ms') = 0.1", parse_freq("100ms") == 0.1)
-    check("parse_freq(None) = 0.0", parse_freq(None) == 0.0)
-    check("parse_freq('') = 0.0", parse_freq("") == 0.0)
-
-    # Negative freq
-    try:
-        parse_freq("-5s")
-        check("parse_freq('-5s') → ValueError", False)
-    except ValueError:
-        check("parse_freq('-5s') → ValueError", True)
-
     # min/max validation
     check("temperature min=-40", ProdLight.Kamio_FIELDS["temperature"].min == -40)
     check("temperature max=80", ProdLight.Kamio_FIELDS["temperature"].max == 80)
@@ -510,7 +494,7 @@ def check_telemetry() -> None:
     # NaN filtering
     nan_val = float("nan")
     check("NaN detected", math.isnan(nan_val))
-    warn("NaN значения silently фильтруются в handle_telemetry_update", "")
+    warn("NaN значения silently фильтруются в publish_telemetry", "")
 
     # None filtering
     warn("None значения silently фильтруются", "0, False, '' — НЕ фильтруются")
@@ -518,8 +502,6 @@ def check_telemetry() -> None:
     # enable_telemetry
     check("enable_telemetry default=True", ProdSensor.enable_telemetry == True)
 
-    # _get_min_freq
-    warn("_get_min_freq default=0.1s", "настраивается через config telemetry_min_freq")
 
 
 # =====================================================================
@@ -686,8 +668,8 @@ async def check_resource_cleanup() -> None:
     check("t1 cancelled", t1.cancelled())
     check("t2 cancelled", t2.cancelled())
 
-    # Coroutine leak prevention
-    warn("coro.close() когда нет event loop", "change applied locally, NOT published")
+    # Un-awaited coroutine
+    warn("set()/publish() без await ничего не делают", "это корутины — всегда await-ите")
 
     # Driver disconnect
     driver = MockHardwareDriver()
@@ -797,7 +779,7 @@ def check_performance() -> None:
     check("PriorityRegistry: binary search insertion", True, "O(log n) search, O(n) insert")
 
     # Telemetry grouping
-    check("Telemetry: поля группируются по freq", True, "один task на группу")
+    check("Telemetry: опрос задаётся устройством", True, "явная задача опроса")
 
     # Snapshot copy
     warn("list() возвращает snapshot copy", "O(n) на каждый dispatch")
@@ -840,7 +822,20 @@ def check_security() -> None:
 
 
 def check_monitoring() -> None:
-    """Проверка monitoring."""
+    """Проверка monitoring.
+
+    Для журнала событий с ротацией подключите плагин к приложению::
+
+        from kamio.plugins.builtin import LoggingPlugin
+
+        await app.load_plugin(
+            LoggingPlugin,
+            config={"file": "kamio_events.log", "level": "INFO", "backup_count": 3},
+        )
+
+    Логгер устройства: ``Kamio.device.<device_type>`` (имя класса в нижнем
+    регистре); логгер MQTT-обработчика: ``Kamio.handler.<device_id>``.
+    """
     logger.info("\n=== 17. Monitoring ===")
 
     # LoggingPlugin

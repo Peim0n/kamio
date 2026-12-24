@@ -23,7 +23,7 @@ class Switch(Device):
     @command
     async def turn_on(self):
         await self.handle_state({"power": True})
-        return {"power": self.power}
+        return {"power": self.power.get()}
 
 
 class MotionSensor(Device):
@@ -74,7 +74,7 @@ async def test_add_rule_explicitly_and_remove():
 
     await device.handle_state({"motion": True})
     assert len(calls) == 1
-    assert calls[0]["motion"] is True
+    assert calls[0]["hall"]["motion"] is True
 
     await app.remove_rule(on_motion)
     await device.handle_state({"motion": False})
@@ -121,10 +121,10 @@ async def test_event_bus_filter_priority_and_unsubscribe():
     received = []
 
     def low(d):
-        received.append(("low", d.get("level")))
+        received.append(("low", d["data"].get("level")))
 
     def high(d):
-        received.append(("high", d.get("level")))
+        received.append(("high", d["data"].get("level")))
 
     app.subscribe_event("alert", low, priority=0)
     app.subscribe_event("alert", high, priority=1, filter_fn=lambda d: d.get("level") == "critical")
@@ -146,15 +146,15 @@ async def test_event_bus_filter_priority_and_unsubscribe():
 def test_ha_discovery_is_none_until_enabled():
     app = KamioApp()
     assert app.ha_discovery is None
-    assert app._ha_discovery_enabled is False
+    assert app.ha_discovery_enabled is False
 
     app.enable_ha_discovery(prefix="homeassistant")
     assert app.ha_discovery is not None
     assert app.ha_discovery.discovery_prefix == "homeassistant"
-    assert app._ha_discovery_enabled is True
+    assert app.ha_discovery_enabled is True
 
     app.disable_ha_discovery()
-    assert app._ha_discovery_enabled is False
+    assert app.ha_discovery_enabled is False
 
 
 @pytest.mark.asyncio

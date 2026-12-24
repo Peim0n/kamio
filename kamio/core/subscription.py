@@ -160,8 +160,15 @@ class AsyncPriorityDispatcher:
         return callback
 
     async def _invoke(self, callback: Any, *args: Any, **kwargs: Any) -> None:
-        """Invoke a single callback, supporting sync and async callables."""
+        """Invoke a single callback, supporting sync and async callables.
+
+        A synchronous callable that *returns* an awaitable (e.g. an object
+        with ``async def __call__``) is awaited too — the result is never
+        dropped silently.
+        """
         if inspect.iscoroutinefunction(callback):
             await callback(*args, **kwargs)
-        else:
-            callback(*args, **kwargs)
+            return
+        result = callback(*args, **kwargs)
+        if inspect.isawaitable(result):
+            await result

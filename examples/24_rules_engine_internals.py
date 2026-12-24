@@ -35,8 +35,8 @@ RuleEngine — сердце автоматизации kamio.  Но его вн�
      10. Interval rules молча фильтруются в handle_device_update (interval is not None → continue).
      11. Field filtering: правило срабатывает, если ЛЮБОЕ из watched fields
          есть в snapshot (any(), не all()).
-     12. Snapshot — event.data передаётся по ссылке без копии.  Любые правки
-         event.data мутируют исходный snapshot.
+     12. event.data — новая обёртка {device_id: {fields}} (shallow copy):
+         вложенные объекты — общие ссылки, верхний уровень — копия.
 
     Base class matching:
      13. handle_device_update проверяет MRO базовых классов.
@@ -516,58 +516,62 @@ async def demo_field_filtering_any():
 
 
 # ============================================================================
-# 10. Snapshot передаётся по ссылке (event.data IS исходный dict)
+# 10. Event data — единая вложенная форма {device_id: {field: value}}
 # ============================================================================
 
 
 async def demo_snapshot_shallow_copy():
-    """event.data — ТОТ ЖЕ dict, что передан в handle_device_update (никакой копии!)."""
-    print("\n--- 10. Snapshot передаётся по ссылке (без копии) ---")
+    """event.data = {device_id: {field: value}} — новый dict-обёртка.
+
+    Внутренний dict полей — поверхностная копия snapshot: вложенные
+    изменяемые объекты (dict/list) остаются общими ссылками.
+    """
+    print("\n--- 10. Event data: вложенная форма и разделяемые ссылки ---")
 
     app = MockApp()
 
     received_data: list[dict] = []
 
     async def my_rule(event: RuleEvent, app):
-        # event.data — это САМ оригинальный snapshot, а не копия
         received_data.append(event.data)
 
     rule = Rule(func=my_rule, fields=["config"], description="shallow")
     app.rules.add_rule(rule)
 
-    # Snapshot с вложенным mutable
     original_snapshot = {"config": {"threshold": 10, "list": [1, 2, 3]}}
     await app.rules.handle_device_update("dev1", original_snapshot)
 
     assert len(received_data) == 1
     event_data = received_data[0]
 
-    # event.data — ТА ЖЕ ссылка, что и оригинал: handle_device_update
-    # кладёт snapshot в RuleEvent без копирования.
-    assert event_data is original_snapshot, "event.data — сам оригинальный dict"
-    print("  event.data — ТА ЖЕ ссылка, что и оригинальный snapshot (без копии)")
+    # event.data — НОВЫЙ dict {"dev1": {...}}; внутренний dict — тоже копия.
+    assert event_data == {"dev1": original_snapshot}
+    assert event_data is not original_snapshot
+    assert event_data["dev1"] is not original_snapshot
+    print("  event.data = {device_id: {fields}} — новая обёртка, не исходный dict")
 
-    # ПОДВОХ: изменение event.data в rule напрямую мутирует оригинал —
-    # и верхний уровень тоже!
-    event_data["config"]["threshold"] = 999
-    event_data["injected_by_rule"] = True
+    # ПОДВОХ 1: вложенные изменяемые объекты — ОБЩИЕ ссылки (shallow copy).
+    event_data["dev1"]["config"]["threshold"] = 999
     assert (
         original_snapshot["config"]["threshold"] == 999
-    ), "Оригинал изменён через event.data (вложенный объект)"
-    assert (
-        original_snapshot["injected_by_rule"] is True
-    ), "Оригинал изменён через event.data (верхний уровень)"
-    print("  Правки event.data видны в оригинальном snapshot полностью!")
+    ), "Оригинал изменён через вложенный объект (shallow copy)"
+    print("  Вложенный dict/list — общая ссылка: правки видны в оригинале")
 
-    # ПРАВИЛЬНЫЙ ПОДХОД: deepcopy, если нужно изолировать
+    # ПОДВОХ 2: верхний уровень event.data[device_id] — копия, новые ключи
+    # НЕ попадают в исходный snapshot.
+    event_data["dev1"]["injected_by_rule"] = True
+    assert "injected_by_rule" not in original_snapshot
+    print("  Верхний уровень полей — копия: новые ключи в оригинал НЕ попадают")
+
+    # ПРАВИЛЬНЫЙ ПОДХОД: deepcopy, если нужно изолировать вложенные объекты
     import copy
 
-    safe_copy = copy.deepcopy(original_snapshot)
-    safe_copy["config"]["threshold"] = 0
+    safe_copy = copy.deepcopy(event_data)
+    safe_copy["dev1"]["config"]["threshold"] = 0
     assert original_snapshot["config"]["threshold"] == 999, "deepcopy изолирует"
     print("  ПРАВИЛЬНО: использовать copy.deepcopy для изоляции вложенных объектов")
 
-    print("  OK: snapshot передаётся по ссылке проверен")
+    print("  OK: вложенная форма event.data и разделяемые ссылки проверены")
 
 
 # ============================================================================
@@ -607,7 +611,7 @@ async def demo_base_class_matching():
     #     if base_type:
     #         candidates.extend(self._event_rules_by_type.get(base_type, []))
     #
-    # SmartLight.__mro__ = [SmartLight, Device, TelemetryMixin, TaskManagerMixin, object]
+    # SmartLight.__mro__ = [SmartLight, Device, TaskManagerMixin, object]
     # Device.device_type() = "device" -> base_type = "device"
     # TaskManagerMixin.device_type -> нет -> lambda: None -> base_type = None -> skip
     # object.device_type -> нет -> lambda: None -> base_type = None -> skip

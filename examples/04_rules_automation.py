@@ -6,6 +6,18 @@
 на изменения полей до периодических задач и взаимодействия между
 устройствами.
 
+Как выбрать поле:
+
+| Поле | Для чего | Публикация при изменении | Запускает @app.rule |
+| --- | --- | --- | --- |
+| state(writable=True) | Управляемое состояние | await self.field.set(value) | При изменении |
+| state(writable=False) | Состояние, которое меняет только владелец | await self.field.set(value) | При изменении |
+| telemetry() | Показания датчика | await self.field.publish(value) | При получении |
+| config() | Настройки устройства | Нет | Нет |
+
+Внутри устройства используйте методы поля; из правила используйте app.get_state()
+и await app.set_state(). Расписание опроса телеметрии задаёт само устройство.
+
 Запуск (требуется MQTT-брокер на localhost:1883)::
 
     python examples/04_rules_automation.py
@@ -56,8 +68,9 @@ class SmartLight(Device):
     async def on_power_toggle(self, event: RuleEvent, app: KamioApp):
         """Срабатывает при изменении поля power.
 
-        event.data содержит словарь изменённых полей:
-        {"power": True} или {"power": False}.
+        event.data содержит изменённые поля в единой вложенной форме
+        {device_id: {"power": True}}; event.changes — поля этого
+        устройства: {"power": True}.
         event.get("power") — удобный метод доступа к значению.
         """
         is_on = event.get("power", False)
@@ -72,19 +85,19 @@ class SmartLight(Device):
     async def on_brightness_or_mode_change(self, event: RuleEvent, app: KamioApp):
         """Срабатывает при изменении brightness ИЛИ mode.
 
-        Проверяем event.data, чтобы понять, какое именно поле изменилось.
+        Проверяем event.changes, чтобы понять, какое именно поле изменилось.
         Правило с fields=["brightness", "mode"] сработает, если в
         обновлении присутствует хотя бы одно из перечисленных полей.
         """
         device_id = self.node.device_id if self.node else "?"
 
-        if "brightness" in event.data:
+        if "brightness" in event.changes:
             new_brightness = event.get("brightness")
             logger.info(
                 f"💡 [правило устройства] Яркость '{device_id}' " f"изменилась на {new_brightness}"
             )
 
-        if "mode" in event.data:
+        if "mode" in event.changes:
             new_mode = event.get("mode")
             logger.info(
                 f"💡 [правило устройства] Режим '{device_id}' " f"изменился на '{new_mode}'"
@@ -92,10 +105,10 @@ class SmartLight(Device):
 
             # Реагируем на режим "night" — приглушаем яркость
             if new_mode == "night":
-                self.brightness = 10
+                await self.brightness.set(10)
                 logger.info(
                     f"🌙 [правило устройства] Ночной режим: "
-                    f"яркость снижена до {self.brightness}"
+                    f"яркость снижена до {self.brightness.get()}"
                 )
 
 
@@ -104,21 +117,21 @@ class MotionSensor(Device):
 
     motion: bool = state(default=False, writable=False, description="Движение обнаружено")
     battery_level: float = telemetry(
-        default=100.0, unit="%", freq="30s", description="Заряд батареи"
+        default=100.0, unit="%", description="Заряд батареи"
     )
     last_motion_time: Optional[str] = state(default=None, writable=False)
 
     @command
     async def trigger_motion(self):
         """Имитировать обнаружение движения (для тестирования)."""
-        self.motion = True
-        self.last_motion_time = datetime.now().isoformat()
+        await self.motion.set(True)
+        await self.last_motion_time.set(datetime.now().isoformat())
         logger.info(f"🚶 Датчик '{self.node.device_id}' обнаружил движение")
 
         # Автоматический сброс через 3 секунды
         async def _reset():
             await asyncio.sleep(3)
-            self.motion = False
+            await self.motion.set(False)
             logger.info(f"🚶 Датчик '{self.node.device_id}' движение сброшено")
 
         self.create_task(_reset(), name=f"motion_reset_{self.node.device_id}")
@@ -128,10 +141,10 @@ class EnergyMeter(Device):
     """Счётчик энергии с телеметрией потребления."""
 
     power_consumption: float = telemetry(
-        default=0.0, unit="W", freq="5s", description="Текущее потребление"
+        default=0.0, unit="W", description="Текущее потребление"
     )
     total_energy: float = telemetry(
-        default=0.0, unit="Wh", freq="10s", description="Общее потребление"
+        default=0.0, unit="Wh", description="Общее потребление"
     )
 
 
@@ -157,7 +170,9 @@ def setup_app_rules(app: KamioApp):
         """Включает лампу при движении, выключает при отсутствии.
 
         event.device_id — ID устройства, вызвавшего правило.
-        event.data — словарь изменённых полей.
+        event.changes — словарь изменённых полей этого устройства
+        ({"motion": True}); event.data — то же в вложенной форме
+        {device_id: {field: value}}.
         app.devices — все зарегистрированные устройства {id: Device}.
         """
         motion_detected = event.get("motion", False)
@@ -167,8 +182,8 @@ def setup_app_rules(app: KamioApp):
         if motion_detected:
             # Ищем все лампы и включаем их
             for dev_id, device in app.devices.items():
-                if isinstance(device, SmartLight) and not device.power:
-                    await device.handle_state({"power": True})
+                if isinstance(device, SmartLight) and not app.get_state(dev_id, "power"):
+                    await app.set_state(dev_id, power=True)
                     logger.info(
                         f"💡 [правило приложения] " f"Лампа '{dev_id}' включена по движению"
                     )
@@ -185,7 +200,7 @@ def setup_app_rules(app: KamioApp):
         """
         for dev_id, device in app.devices.items():
             if isinstance(device, MotionSensor):
-                battery = device.battery_level
+                battery = device.get_telemetry_snapshot()["battery_level"]
                 if battery < 20.0:
                     logger.warning(
                         f"🔋 [периодическое правило] Низкий заряд батареи "
@@ -207,8 +222,8 @@ def setup_app_rules(app: KamioApp):
         """
         for dev_id, device in app.devices.items():
             if isinstance(device, EnergyMeter):
-                power = device.power_consumption
-                total = device.total_energy
+                power = device.get_telemetry_snapshot()["power_consumption"]
+                total = device.get_telemetry_snapshot()["total_energy"]
                 logger.info(
                     f"⚡ [отчёт энергии] '{dev_id}': "
                     f"потребление={power:.1f}W, всего={total:.1f}Wh"
@@ -295,13 +310,13 @@ async def main():
     motion = await app.add_device("hallway_motion", MotionSensor)
     meter = await app.add_device("main_meter", EnergyMeter)
 
-    # Имитируем значения телеметрии для демонстрации
-    motion.battery_level = 85.0
-    meter.power_consumption = 42.5
-    meter.total_energy = 1500.0
-
     # Запускаем приложение
     await app.start()
+
+    # Имитируем значения телеметрии для демонстрации
+    await motion.battery_level.publish(85.0)
+    await meter.power_consumption.publish(42.5)
+    await meter.total_energy.publish(1500.0)
 
     # --- Демонстрация 1: правило на уровне устройства (одно поле) ---
     logger.info("\n--- Тест 1: правило @rule(fields=['power']) ---")
@@ -591,7 +606,9 @@ async def demo_base_class_rule(app: KamioApp):
 # =====================================================================
 # Демонстрация: снимок данных в RuleEvent
 # =====================================================================
-# RuleEvent.data содержит словарь изменённых полей.
+# RuleEvent.data содержит данные в единой вложенной форме
+# {device_id: {field: value}}; RuleEvent.changes — поля устройства,
+# вызвавшего правило (для interval-правил — весь снимок состояний).
 # RuleEvent.get(key, default) — удобный метод доступа.
 # RuleEvent.kind — "event" (устройство) или "interval" (таймер).
 # RuleEvent.device_id — ID устройства или None для interval-правил.
@@ -620,8 +637,8 @@ async def demo_rule_event_data(app: KamioApp):
         logger.info(f"  event.get('brightness'):  {brightness}")
         logger.info(f"  event.get('nonexistent'): {missing}")
 
-        # event.data — обычный dict, можно итерировать
-        for key, value in event.data.items():
+        # event.changes — обычный dict полей устройства, можно итерировать
+        for key, value in event.changes.items():
             logger.info(f"    {key} = {value}")
 
     # Триггерим с несколькими полями одновременно
@@ -634,7 +651,7 @@ async def demo_rule_event_data(app: KamioApp):
 # =====================================================================
 # @app.rule(fields=["field1", "field2"]) срабатывает, если в
 # обновлении присутствует ХОТЯ БЫ ОДНО из перечисленных полей.
-# Проверяйте event.data, чтобы понять, какое именно поле изменилось.
+# Проверяйте event.changes, чтобы понять, какое именно поле изменилось.
 
 
 async def demo_multi_field_rule(app: KamioApp):
@@ -655,16 +672,16 @@ async def demo_multi_field_rule(app: KamioApp):
 
         fields=["power", "brightness", "mode"] означает:
         правило сработает, если в обновлении есть хотя бы одно
-        из этих полей. event.data покажет, какие именно изменились.
+        из этих полей. event.changes покажет, какие именно изменились.
         """
-        changed = list(event.data.keys())
+        changed = list(event.changes.keys())
         logger.info(f"  [мульти-поле] Изменены поля: {changed}")
 
-        if "power" in event.data:
+        if "power" in event.changes:
             logger.info(f"    power → {event.get('power')}")
-        if "brightness" in event.data:
+        if "brightness" in event.changes:
             logger.info(f"    brightness → {event.get('brightness')}")
-        if "mode" in event.data:
+        if "mode" in event.changes:
             logger.info(f"    mode → {event.get('mode')}")
 
     logger.info("Правило 'multi_field_handler' реагирует на power/brightness/mode")
@@ -709,13 +726,13 @@ async def extended_main():
     motion = await app.add_device("hallway_motion", MotionSensor)
     meter = await app.add_device("main_meter", EnergyMeter)
 
-    # Имитируем значения телеметрии
-    motion.battery_level = 85.0
-    meter.power_consumption = 42.5
-    meter.total_energy = 1500.0
-
     # Запускаем приложение
     await app.start()
+
+    # Имитируем значения телеметрии
+    await motion.battery_level.publish(85.0)
+    await meter.power_consumption.publish(42.5)
+    await meter.total_energy.publish(1500.0)
 
     # --- Базовые демонстрации (из оригинального main) ---
     logger.info("\n--- Тест 1: правило @rule(fields=['power']) ---")

@@ -75,7 +75,7 @@ async def demo_guardrails() -> None:
 
     out = await lamp.handle_state({"power": True})
     assert out == {"dry_run": True, "would_apply": {"power": True}}
-    assert lamp.power is False
+    assert lamp.power.get() is False
     print("[OK] dry_run validates without applying")
 
     try:
@@ -126,7 +126,7 @@ async def demo_mcp_tools() -> None:
     )
     assert r["ok"], r
     r = await tools.call_tool("set_state", {"device_id": "heater", "state": {"power": True}})
-    assert r["ok"] and app.registry.get_instance("heater").power is True
+    assert r["ok"] and app.get_state("heater", "power") is True
     print("[OK] create_device + set_state via tool calls")
 
     r = await tools.call_tool("audit_log", {"limit": 3})

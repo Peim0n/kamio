@@ -18,12 +18,12 @@ class Relay(Device):
     @command
     async def activate(self):
         await self.handle_state({"active": True})
-        return {"active": self.active}
+        return {"active": self.active.get()}
 
     @rule(fields=["active"])
     async def on_active_change(self, event: RuleEvent, app: KamioApp):
         """Device-level rule that tracks activations."""
-        if event.data.get("active") is True:
+        if event.get("active") is True:
             self.rule_activations += 1
 
 
@@ -46,7 +46,7 @@ async def test_command_chain_across_20_apps():
 
         @app.rule(device=Relay, fields=["active"])
         async def propagate(event: dict, app: KamioApp):
-            if i < count - 1 and event.data.get("active") is True:
+            if i < count - 1 and event.get("active") is True:
                 target_id = device_ids[i + 1]
                 await app.devices[device_ids[i]].send_command(
                     target_id, "activate", {}, timeout=60.0
@@ -66,7 +66,7 @@ async def test_command_chain_across_20_apps():
         # and its device-level rule.
         assert await wait_until(
             lambda: all(
-                apps[i].devices[device_ids[i]].active
+                apps[i].devices[device_ids[i]].active.get()
                 and apps[i].devices[device_ids[i]].rule_activations >= 1
                 for i in range(count)
             ),
@@ -124,9 +124,9 @@ async def test_mesh_commands_20_apps():
             pings: int = state(default=0, writable=True)
 
             @command
-            def ping(self):
-                self.pings += 1
-                return {"pings": self.pings}
+            async def ping(self):
+                await self.pings.set(self.pings.get() + 1)
+                return {"pings": self.pings.get()}
 
         await app.add_device(device_ids[i], Counter)
         return app
@@ -147,7 +147,7 @@ async def test_mesh_commands_20_apps():
         await asyncio.gather(*(send_from(i) for i in range(count)))
 
         for i, app in enumerate(apps):
-            received = app.devices[device_ids[i]].pings
+            received = app.devices[device_ids[i]].pings.get()
             assert received == count - 1, f"app {i} received {received} pings"
     finally:
         await asyncio.gather(*(app.stop() for app in apps))
@@ -184,18 +184,18 @@ async def test_telemetry_state_command_cascade_20_apps():
             async def activate(self):
                 await self.handle_state({"active": True})
                 await self.publish_telemetry({"status": "on"})
-                return {"active": self.active}
+                return {"active": self.active.get()}
 
         @app.rule(device=Sensor, fields=["temp"])
         async def on_sensor_temp(event, app):
-            if event.data.get("temp", 20.0) != 20.0:
+            if event.get("temp", 20.0) != 20.0:
                 await app.devices[sensor_ids[i]].send_command(
                     relay_ids[i], "activate", {}, timeout=60.0
                 )
 
         @app.rule(device=Relay, fields=["status"])
         async def on_relay_status(event, app):
-            if i < count - 1 and event.data.get("status") == "on":
+            if i < count - 1 and event.get("status") == "on":
                 await app.devices[relay_ids[i]].send_command(
                     sensor_ids[i + 1], "bump", {}, timeout=60.0
                 )
@@ -214,7 +214,8 @@ async def test_telemetry_state_command_cascade_20_apps():
 
         assert await wait_until(
             lambda: all(
-                apps[i].devices[sensor_ids[i]].bumped and apps[i].devices[relay_ids[i]].active
+                apps[i].devices[sensor_ids[i]].bumped.get()
+                and apps[i].devices[relay_ids[i]].active.get()
                 for i in range(count)
             ),
             timeout=60.0,
@@ -242,7 +243,7 @@ async def test_three_devices_per_app_full_cross_talk_20x3():
             @command
             async def turn_on(self):
                 await self.handle_state({"power": True})
-                return {"power": self.power}
+                return {"power": self.power.get()}
 
         @app.device
         class Sensor(Device):
@@ -262,25 +263,25 @@ async def test_three_devices_per_app_full_cross_talk_20x3():
             @command
             async def move(self):
                 await self.handle_state({"moved": True})
-                return {"moved": self.moved}
+                return {"moved": self.moved.get()}
 
         @app.rule(device=Switch, fields=["power"])
         async def switch_drives_sensor(event, app):
-            if event.data.get("power") is True:
+            if event.get("power") is True:
                 await app.devices[switch_ids[i]].send_command(
                     sensor_ids[i], "sample", {}, timeout=60.0
                 )
 
         @app.rule(device=Sensor, fields=["reading"])
         async def sensor_drives_actuator(event, app):
-            if event.data.get("reading", 0.0) > 0.0:
+            if event.get("reading", 0.0) > 0.0:
                 await app.devices[sensor_ids[i]].send_command(
                     actuator_ids[i], "move", {}, timeout=60.0
                 )
 
         @app.rule(device=Actuator, fields=["moved"])
         async def actuator_chains_to_next(event, app):
-            if i < app_count - 1 and event.data.get("moved") is True:
+            if i < app_count - 1 and event.get("moved") is True:
                 await app.devices[actuator_ids[i]].send_command(
                     switch_ids[i + 1], "turn_on", {}, timeout=60.0
                 )
@@ -298,9 +299,9 @@ async def test_three_devices_per_app_full_cross_talk_20x3():
 
         assert await wait_until(
             lambda: all(
-                apps[i].devices[switch_ids[i]].power
-                and apps[i].devices[sensor_ids[i]].sampled
-                and apps[i].devices[actuator_ids[i]].moved
+                apps[i].devices[switch_ids[i]].power.get()
+                and apps[i].devices[sensor_ids[i]].sampled.get()
+                and apps[i].devices[actuator_ids[i]].moved.get()
                 for i in range(app_count)
             ),
             timeout=60.0,
@@ -328,8 +329,8 @@ async def test_one_app_100_devices_rule_broadcast():
 
         @command
         async def toggle(self):
-            await self.handle_state({"on": not self.on})
-            return {"on": self.on}
+            await self.handle_state({"on": not self.on.get()})
+            return {"on": self.on.get()}
 
     @app.device
     class Master(Device):
@@ -337,7 +338,7 @@ async def test_one_app_100_devices_rule_broadcast():
 
     @app.rule(device=Master, fields=["pulse"])
     async def broadcast_pulse(event, app):
-        if event.data.get("pulse") is True:
+        if event.get("pulse") is True:
             await asyncio.gather(
                 *(app.devices[dev_id].handle_command("toggle", {}) for dev_id in device_ids)
             )
@@ -351,7 +352,7 @@ async def test_one_app_100_devices_rule_broadcast():
         await app.devices[master_id].handle_state({"pulse": True})
 
         assert await wait_until(
-            lambda: all(app.devices[d].on for d in device_ids), timeout=30.0
+            lambda: all(app.devices[d].on.get() for d in device_ids), timeout=30.0
         ), "not all 100 toggles were activated"
     finally:
         await app.stop()
@@ -366,25 +367,25 @@ class Counter(Device):
     device_rule_hits: int = 0
 
     @command
-    def ping(self):
-        self.pings += 1
-        return {"pings": self.pings}
+    async def ping(self):
+        await self.pings.set(self.pings.get() + 1)
+        return {"pings": self.pings.get()}
 
     @command
     async def arm(self):
-        await self.handle_state({"armed": not self.armed})
-        return {"armed": self.armed}
+        await self.handle_state({"armed": not self.armed.get()})
+        return {"armed": self.armed.get()}
 
     @rule(fields=["armed"])
     async def on_arm_change(self, event: RuleEvent, app: KamioApp):
         """Device-level rule that tracks arm state changes."""
-        if event.data.get("armed") is not None:
+        if event.get("armed") is not None:
             self.device_rule_hits += 1
 
     @rule(fields=["temp"])
     async def on_temp_change(self, event: RuleEvent, app: KamioApp):
         """Device-level rule that tracks temperature changes."""
-        if event.data.get("temp", 0.0) > 30.0:
+        if event.get("temp", 0.0) > 30.0:
             self.device_rule_hits += 1
 
 
@@ -404,12 +405,12 @@ async def test_20_apps_100_devices_random_interactions():
 
         @app.rule(device=Counter, fields=["armed"])
         async def on_arm(event, app):
-            if event.data.get("armed") is not None:
+            if event.get("armed") is not None:
                 await app.devices[event.device_id].publish_telemetry({"temp": 35.0})
 
         @app.rule(device=Counter, fields=["temp"])
         async def on_temp(event, app):
-            if event.data.get("temp", 0.0) > 30.0:
+            if event.get("temp", 0.0) > 30.0:
                 await app.devices[event.device_id].handle_command("ping", {})
 
         for j in range(per_app):
@@ -454,7 +455,7 @@ async def test_20_apps_100_devices_random_interactions():
         # arm -> telemetry -> rule -> ping chain which completes over MQTT.
         def total_pings() -> int:
             return sum(
-                apps[i].devices[f"counter_{i}_{j}"].pings
+                apps[i].devices[f"counter_{i}_{j}"].pings.get()
                 for i in range(count_apps)
                 for j in range(per_app)
             )
@@ -490,12 +491,12 @@ async def test_2_apps_1000_devices_random_interactions():
 
         @app.rule(device=Counter, fields=["armed"])
         async def on_arm(event, app):
-            if event.data.get("armed") is not None:
+            if event.get("armed") is not None:
                 await app.devices[event.device_id].publish_telemetry({"temp": 35.0})
 
         @app.rule(device=Counter, fields=["temp"])
         async def on_temp(event, app):
-            if event.data.get("temp", 0.0) > 30.0:
+            if event.get("temp", 0.0) > 30.0:
                 await app.devices[event.device_id].handle_command("ping", {})
 
         for j in range(per_app):
@@ -540,7 +541,7 @@ async def test_2_apps_1000_devices_random_interactions():
         # arm -> telemetry -> rule -> ping chain which completes over MQTT.
         def total_pings() -> int:
             return sum(
-                apps[i].devices[f"counter_{i}_{j}"].pings
+                apps[i].devices[f"counter_{i}_{j}"].pings.get()
                 for i in range(count_apps)
                 for j in range(per_app)
             )
@@ -586,10 +587,11 @@ async def test_20_types_10_each_maximum_load():
 
         def make_cmd(j: int):
             async def cmd(self: Device) -> dict:
-                self.calls += 1
-                await self.handle_state({f"s{j}": not getattr(self, f"s{j}")})
+                calls = self.calls.get() + 1
+                field = f"s{j}"
+                await self.set_state({"calls": calls, field: not getattr(self, field).get()})
                 await self.publish_telemetry({f"t{j}": float(j)})
-                return {"calls": self.calls}
+                return {"calls": calls}
 
             cmd.__name__ = f"cmd_{j}"
             return cmd
@@ -618,7 +620,7 @@ async def test_20_types_10_each_maximum_load():
             def make_rule(i=i, j=j, field=field):
                 async def rule(event, app):
                     nonlocal rule_invocations
-                    if event.data.get(field) is True and i + 1 < type_count:
+                    if event.get(field) is True and i + 1 < type_count:
                         next_id = device_ids_by_type[i + 1][0]
                         if next_id in app.devices:
                             rule_invocations += 1
@@ -639,13 +641,13 @@ async def test_20_types_10_each_maximum_load():
             await app.devices[dev_id].handle_command(cmd, {})
 
     try:
-        # handle_state awaits _on_rules_trigger inline, so the whole
+        # set_state awaits _on_rules_trigger inline, so the whole
         # rule-driven cascade has drained once gather returns.
         await asyncio.gather(*(act(i) for i in range(interactions)))
 
         # Exact count: every direct command plus every rule-triggered cmd_0
         # increments `calls` exactly once.
-        total_calls = sum(app.devices[dev_id].calls for ids in device_ids_by_type for dev_id in ids)
+        total_calls = sum(app.get_state(dev_id, "calls") for dev_id in all_ids)
         assert total_calls == interactions + rule_invocations, (
             f"expected exactly {interactions + rule_invocations} calls "
             f"({interactions} direct + {rule_invocations} rule-triggered), "

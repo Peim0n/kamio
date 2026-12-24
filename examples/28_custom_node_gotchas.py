@@ -75,6 +75,11 @@ class _MockApp:
         self._loop: asyncio.AbstractEventLoop | None = None
         self.is_running = False
 
+    @property
+    def loop(self) -> asyncio.AbstractEventLoop | None:
+        """Публичный доступ к event loop — как KamioApp.loop."""
+        return self._loop
+
 
 # ---------------------------------------------------------------------------
 # Тестовые CustomNode
@@ -398,14 +403,14 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
     # 7. CustomNodeManager accesses app._loop (private)
     # ======================================================================
     async def test_07_manager_accesses_app_private_loop(self):
-        """CustomNodeManager обращается к app._loop (приватный атрибут).
+        """CustomNodeManager обращается к app.loop (публичный атрибут).
 
-        unregister_node делает: loop = getattr(self._app, "_loop", None).
-        Это обращение к приватному атрибуту _loop. Если у app нет _loop,
-        используется fallback на синхронную очистку подписок.
+        register_node/unregister_node делают: loop = self._app.loop.
+        Если у app нет loop (None), используется fallback на синхронную
+        очистку подписок.
 
-        НЕВЕРНО: рассчитывать, что _loop всегда доступен.
-        ПРАВИЛЬНО: знать, что без _loop unregister_node делает sync cleanup.
+        НЕВЕРНО: рассчитывать, что loop всегда доступен.
+        ПРАВИЛЬНО: знать, что без loop unregister_node делает sync cleanup.
         """
         app = _MockApp()
         manager = CustomNodeManager(app)
@@ -542,8 +547,8 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
         # Событие custom_node_error опубликовано — им и отличаем падение
         # от «нет совпадения».
         self.assertEqual(len(errors), 1, "custom_node_error должен быть опубликован")
-        self.assertEqual(errors[0]["node_name"], "crash")
-        self.assertEqual(errors[0]["phase"], "handle_message")
+        self.assertEqual(errors[0]["data"]["node_name"], "crash")
+        self.assertEqual(errors[0]["data"]["phase"], "handle_message")
 
     # ======================================================================
     # 11. register duplicate: ValueError
@@ -632,7 +637,7 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(good_node2._is_running, "good_node2 должен быть запущен")
 
         # Событие об ошибке опубликовано
-        error_names = [e["node_name"] for e in errors if e["phase"] == "start"]
+        error_names = [e["data"]["node_name"] for e in errors if e["data"]["phase"] == "start"]
         self.assertIn("bad", error_names)
 
     # ======================================================================

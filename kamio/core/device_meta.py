@@ -5,7 +5,7 @@ import logging
 import sys
 from typing import Any, Dict, Optional, get_type_hints
 
-from kamio.data_fields import Field
+from kamio.data_fields import Field, State, Telemetry
 
 logger = logging.getLogger("Kamio.device_meta")
 
@@ -227,11 +227,29 @@ class DeviceMeta(type):
                 name=field_name,
                 python_type=field_type or raw.python_type,
             )
+            if isinstance(fields[field_name], (State, Telemetry)):
+                setattr(cls, field_name, fields[field_name])
 
         cls.Kamio_FIELDS = _merge_from_bases(bases, "Kamio_FIELDS", fields)
         cls.Kamio_COMMANDS = _merge_from_bases(bases, "Kamio_COMMANDS", raw_commands)
         cls.Kamio_EVENTS = _merge_from_bases(bases, "Kamio_EVENTS", raw_events)
         cls.Kamio_RULES = _merge_from_bases(bases, "Kamio_RULES", raw_rules)
+
+        # Field defaults bypass runtime validation (_apply_defaults /
+        # _get_field_value never call Field.validate) — a default that
+        # violates min/max/choices would be silently accepted.  Check the
+        # *newly declared* fields here so the mistake is visible at class
+        # definition time instead of at first write.
+        for field_name, declared in fields.items():
+            if declared.default is None:
+                continue
+            try:
+                declared.validate(declared.default)
+            except Exception as e:
+                logger.warning(
+                    f"Device {name!r}: default of field '{field_name}' "
+                    f"fails validation: {e}"
+                )
 
         # Reset schema cache
         cls._cached_schema = None

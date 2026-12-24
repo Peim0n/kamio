@@ -64,14 +64,18 @@ class BaseNode:
 
         The broadcast wildcard is shared by every node on the client.  When
         the client is managed by a :class:`KamioApp` (marked via
-        ``_kamio_broadcast_owned``) the app owns that subscription; a
+        ``kamio_broadcast_owned``) the app owns that subscription; a
         standalone node subscribes it itself so it still receives
         broadcasts.
         """
         own = f"{topics.BASE}/{self.device_id}/#"
-        if getattr(self.mqtt, "_kamio_broadcast_owned", False):
+        if self._broadcast_owned():
             return [own]
         return [own, self._broadcast_topic()]
+
+    def _broadcast_owned(self) -> bool:
+        """True when the app owns the shared broadcast subscription."""
+        return bool(getattr(self.mqtt, "kamio_broadcast_owned", False))
 
     async def _subscribe_to_topics(self) -> None:
         """Subscribe the own (and possibly broadcast) topics; raise on error.
@@ -81,7 +85,6 @@ class BaseNode:
         of running with a partial subscription.
         """
         topics_to_sub = self._topics_to_subscribe()
-        self._owns_broadcast = self._broadcast_topic() in topics_to_sub
 
         node_logger = getattr(self, "logger", logger)
         subscribed: list = []
@@ -105,16 +108,19 @@ class BaseNode:
                 except Exception:
                     pass
             raise first_error
+        # Record ownership only after the broadcast subscribe *succeeded* —
+        # setting it upfront would leave a stale flag on a retried start.
+        self._owns_broadcast = self._broadcast_topic() in subscribed
 
     async def _wait_suback(self, mid) -> None:
         """Wait for SUBACK if the client exposes the Kamio ACK adapter."""
-        waiter = getattr(self.mqtt, "_kamio_wait_for_suback", None)
+        waiter = getattr(self.mqtt, "kamio_wait_for_suback", None)
         if waiter is not None:
             await waiter(mid)
 
     async def _wait_unsuback(self, mid) -> None:
         """Wait for UNSUBACK if the client exposes the Kamio ACK adapter."""
-        waiter = getattr(self.mqtt, "_kamio_wait_for_unsuback", None)
+        waiter = getattr(self.mqtt, "kamio_wait_for_unsuback", None)
         if waiter is not None:
             await waiter(mid)
 
@@ -207,7 +213,12 @@ class BaseNode:
             return
 
         try:
-            task = loop.create_task(self._handle_envelope(copy.copy(env)))
+            coro = self._handle_envelope(copy.copy(env))
+            try:
+                task = loop.create_task(coro)
+            except RuntimeError:
+                coro.close()
+                raise
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         except RuntimeError as e:
@@ -274,6 +285,7 @@ class ServerNode(BaseNode):
         state_manager: Optional[StateManager] = None,
         command_manager: Optional[CommandManager] = None,
         device_id: Optional[str] = None,
+        remote_update_handler: Optional[Callable[[Envelope], Coroutine[Any, Any, None]]] = None,
     ):
         """Initialize the server node.
 
@@ -282,10 +294,32 @@ class ServerNode(BaseNode):
             state_manager: Optional StateManager for state synchronization.
             command_manager: Optional CommandManager for RPC command tracking.
             device_id: Optional device id; defaults to the server id.
+            remote_update_handler: Optional coroutine receiving DEVICE_STATE /
+                DEVICE_TELEMETRY envelopes from *watched* remote devices
+                (see :meth:`watch_device_id`).  Used by the app to feed
+                remote updates into the rules engine.
         """
         super().__init__(device_id or SERVER_ID, mqtt_client)
         self.state_manager = state_manager
         self.command_manager = command_manager
+        self.remote_update_handler = remote_update_handler
+        # Device ids this node additionally accepts: remote devices the app
+        # watches via app.watch_device() / watch= rules.
+        self._watched_device_ids: set = set()
+
+    def watch_device_id(self, device_id: str) -> None:
+        """Start accepting envelopes addressed to ``device_id``'s topic space."""
+        self._watched_device_ids.add(device_id)
+
+    def unwatch_device_id(self, device_id: str) -> None:
+        """Stop accepting envelopes for ``device_id``."""
+        self._watched_device_ids.discard(device_id)
+
+    def accepts(self, dev_id: Optional[str]) -> bool:
+        """Accept own/broadcast ids plus explicitly watched remote devices."""
+        if not (self._is_running and self._loop is not None):
+            return False
+        return super().accepts(dev_id) or dev_id in self._watched_device_ids
 
     async def _handle_envelope(self, env: Envelope):
         """Route server-side messages to state or command managers."""
@@ -293,6 +327,14 @@ class ServerNode(BaseNode):
             await self.state_manager.handle_incoming(env)
             if env.type == EnvelopeType.DEVICE_TELEMETRY:
                 self.state_manager.update_state(env.source, env.data)
+
+        # Updates from watched remote devices — mirrored above, forwarded
+        # here so the rules engine can react to them.
+        if self.remote_update_handler is not None and env.type in (
+            EnvelopeType.DEVICE_STATE,
+            EnvelopeType.DEVICE_TELEMETRY,
+        ):
+            await self.remote_update_handler(env)
 
         if self.command_manager and env.type == EnvelopeType.COMMAND_ACK:
             if self.command_manager.handle_ack(env):

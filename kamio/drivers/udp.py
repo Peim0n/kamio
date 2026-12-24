@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Iterable, Optional, Union
 
-from .base import BYTE_TRANSPORT_COMMANDS, BaseDriver, require_payload
+from .base import BYTE_TRANSPORT_COMMANDS, BaseDriver, DriverResult, require_payload
 
 
 def _encode(payload: Union[str, bytes]) -> bytes:
@@ -70,9 +70,9 @@ class UDPDriver(BaseDriver):
         payload = _encode(require_payload(params, command_name))
         await self._send(payload)
         if command_name == "send":
-            return {"status": "ok", "command": "send", "sent": len(payload)}
+            return DriverResult(status="ok", command="send", sent=len(payload))
         response = await self._recv(params.get("read_bytes", 1024))
-        return {"status": "ok", "command": "request", "response": response}
+        return DriverResult(status="ok", command="request", response=response)
 
     async def read(self, field_name: str, params: Optional[dict] = None) -> Any:
         """Send ``params["payload"]`` (``""`` = just listen) and await a datagram."""
@@ -84,7 +84,7 @@ class UDPDriver(BaseDriver):
         if data:
             await self._send(data)
         response = await self._recv(params.get("read_bytes", 1024))
-        return {"status": "ok", "field": field_name, "data": response}
+        return DriverResult(status="ok", field=field_name, data=response)
 
     async def _send(self, payload: bytes) -> None:
         if self._transport is None:

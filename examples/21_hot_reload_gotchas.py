@@ -269,8 +269,9 @@ class TestDebounceKeyCollision(unittest.IsolatedAsyncioTestCase):
         #   existing = self._pending.get(key)
         #   if existing: existing.cancel()
         #
-        # Ключ — только путь к файлу, без учёта entry/handler.
-        # Если два entry смотрят один файл, второй отменяет таймер первого.
+        # Ключ — (путь к файлу, handler): у каждого handler свой debounce,
+        # два entry на один файл НЕ отменяют друг друга (раньше ключ был
+        # только путь — последний handler «съедал» предыдущий).
 
         app = MockApp()
         mgr = HotReloadManager(app, poll_interval=0.05, debounce=0.05)
@@ -301,10 +302,10 @@ class TestDebounceKeyCollision(unittest.IsolatedAsyncioTestCase):
             # Ждём debounce + polling
             await asyncio.sleep(0.3)
 
-            # Только handler2 (последний) должен вызваться — handler1 отменён
-            # Это доказывает коллизию ключей в _pending
-            self.assertEqual(len(handler2_calls), 1, "handler2 (последний) должен сработать")
-            self.assertEqual(len(handler1_calls), 0, "handler1 отменён из-за коллизии ключей")
+            # Оба handler'а вызываются по одному разу — ключ _pending
+            # это (file_path, handler), коллизии между handlers нет
+            self.assertEqual(len(handler2_calls), 1, "handler2 должен сработать один раз")
+            self.assertEqual(len(handler1_calls), 1, "handler1 тоже вызывается — свой debounce-ключ")
         finally:
             await mgr.disable()
             os.unlink(tmp_path)
@@ -485,12 +486,9 @@ class TestNoRuleFunctionsReturnsTrue(unittest.IsolatedAsyncioTestCase):
         # НЕПРАВИЛЬНО: ожидать False или исключение при отсутствии правил
         # ПРАВИЛЬНО: проверять количество заменённых правил в событии
         #
-        # Код (hot_reload.py:363-365):
-        #   if not new_funcs:
-        #       logger.debug("No rule functions found...")
-        #       return True
-        #
-        # Файл без _Kamio_rule_kwargs функций → return True (успех).
+        # Файл без _Kamio_rule_kwargs функций → return True (успех) и
+        # событие hot_reload_rules с replaced=0, added=0 — ранняя ветка
+        # «return True без события» убрана, событие публикуется всегда.
 
         app = MockApp()
 
@@ -505,9 +503,11 @@ class TestNoRuleFunctionsReturnsTrue(unittest.IsolatedAsyncioTestCase):
             result = await reload_rules_from_file(tmp_path, app)
             self.assertTrue(result, "Пустой файл (без правил) возвращает True")
 
-            # Событие hot_reload_rules НЕ опубликовано (return до publish)
+            # Событие hot_reload_rules публикуется с нулевыми счётчиками
             reload_events = [e for e in app.event_bus.published if e[0] == "hot_reload_rules"]
-            self.assertEqual(len(reload_events), 0, "Событие reload не опубликовано для пустого файла")
+            self.assertEqual(len(reload_events), 1, "Событие reload публикуется и для пустого файла")
+            self.assertEqual(reload_events[0][1]["added"], 0)
+            self.assertEqual(reload_events[0][1]["replaced"], 0)
         finally:
             os.unlink(tmp_path)
 

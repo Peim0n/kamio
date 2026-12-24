@@ -77,7 +77,8 @@ async def test_event_bus_filter_fn_skips_mismatched_events():
     await bus.publish("alert", {"level": "warning"})
 
     assert len(received) == 1
-    assert received[0]["level"] == "critical"
+    assert received[0]["type"] == "alert"
+    assert received[0]["data"]["level"] == "critical"
 
 
 @pytest.mark.asyncio
@@ -257,7 +258,7 @@ async def test_app_logger_property():
 class SnapshotDevice(Device):
     power: bool = state(default=False, writable=True)
     target: float = state(default=22.0, writable=False)
-    temp: float = telemetry(default=21.0, unit="°C", freq="1m")
+    temp: float = telemetry(default=21.0, unit="°C")
     host: str = config(default="localhost")
     alarm = event(description="Alarm")
 
@@ -310,8 +311,8 @@ async def test_device_reinitialize_disconnects_then_reconnects_driver():
         await d.reinitialize()
         names = [c[0] for c in driver.method_calls]
         assert names == ["disconnect", "connect"]
-        assert d.power is False
-        assert d.temp == 21.0
+        assert d.power.get() is False
+        assert d.temp.get() == 21.0
     finally:
         await d.shutdown()
 
@@ -332,10 +333,9 @@ async def test_device_shutdown_cancels_background_tasks():
 @pytest.mark.asyncio
 async def test_device_telemetry_helpers_callable():
     d = SnapshotDevice()
-    assert await d.read_telemetry_value("temp") is None  # no driver attached
-    update = await d.handle_telemetry_update(["temp"])
-    assert update == {"temp": 21.0}
+    assert d.temp.get() == 21.0
     await d.publish_telemetry({"temp": 22.0})  # no node -> publish skipped
+    assert d.temp.get() == 22.0
 
 
 # ---------------------------------------------------------------------------
@@ -539,7 +539,8 @@ def test_logging_plugin_logs_filtered_payload_when_enabled(caplog):
     plugin = LoggingPlugin()
     plugin.configure({"event_level": "INFO"})
     with caplog.at_level(logging.INFO, logger=plugin.logger.name):
-        plugin._log_event({"device": object(), "value": 1})
+        plugin._log_event({"type": "device_state_changed", "ts": None,
+                           "data": {"device": object(), "value": 1}})
 
     assert any(r.getMessage() == "event received: {'value': 1}" for r in caplog.records)
 

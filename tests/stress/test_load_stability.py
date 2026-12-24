@@ -109,8 +109,8 @@ class CommandDevice(Device):
 
     @command
     async def inc(self):
-        self.counter += 1
-        return {"counter": self.counter}
+        await self.counter.set(self.counter.get() + (1))
+        return {"counter": self.counter.get()}
 
 
 @pytest.mark.stress
@@ -125,7 +125,7 @@ async def test_parallel_command_execution():
             await device.handle_command("inc", {})
 
     await asyncio.gather(*(call() for _ in range(10)))
-    assert device.counter == 2000
+    assert device.counter.get() == 2000
 
 
 @pytest.mark.stress

@@ -8,7 +8,7 @@ try:
 except ImportError:
     gpiod = None
 
-from .base import BaseDriver
+from .base import BaseDriver, DriverResult
 
 
 class GPIOChipDriver(BaseDriver):
@@ -72,7 +72,7 @@ class GPIOChipDriver(BaseDriver):
             raise RuntimeError("GPIO chip not connected")
         line = await self._get_line(pin, direction="input")
         value = await asyncio.to_thread(line.get_value)
-        return {"status": "ok", "pin": pin, "value": value}
+        return DriverResult(status="ok", pin=pin, value=value)
 
     async def execute(self, command_name: str, params: dict) -> dict:
         """Execute a write command on a GPIO line (set high/low)."""
@@ -87,7 +87,7 @@ class GPIOChipDriver(BaseDriver):
         if command_name == "set_output":
             line = await self._get_line(pin, direction="output")
             await asyncio.to_thread(line.set_value, 1 if value else 0)
-            return {"status": "ok", "pin": pin, "value": value}
+            return DriverResult(status="ok", pin=pin, value=value)
 
         raise NotImplementedError(  # pragma: no cover - rejected by supports_command
             f"Command {command_name} not supported"

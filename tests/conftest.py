@@ -60,7 +60,7 @@ class InMemoryBroker:
         mid = self._next_mid
         self._next_mid += 1
         # Fire on_subscribe callback asynchronously so the caller can await
-        # the SUBACK via _kamio_wait_for_suback.  gmqtt wraps user callbacks
+        # the SUBACK via kamio_wait_for_suback.  gmqtt wraps user callbacks
         # with partial(cb, client), so the handler must be invoked WITHOUT
         # the client argument: on_subscribe(mid, granted_qoses, properties).
         client = self._clients.get(client_id)
@@ -179,10 +179,10 @@ class _BrokerClient(gmqtt.Client):
     def unsubscribe(self, topic, **kwargs):
         return self._broker.unsubscribe(self._client_id, topic)
 
-    async def _kamio_wait_for_suback(self, mid, timeout=10.0):
+    async def kamio_wait_for_suback(self, mid, timeout=10.0):
         return
 
-    async def _kamio_wait_for_unsuback(self, mid, timeout=10.0):
+    async def kamio_wait_for_unsuback(self, mid, timeout=10.0):
         return
 
     # Legacy helpers kept for backward compatibility with tests that use

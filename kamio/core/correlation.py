@@ -45,12 +45,23 @@ class BaseCorrelationManager:
 
         key = (target_id, cind)
         loop = asyncio.get_running_loop()
-        fut = loop.create_future()
+        fut: asyncio.Future[Envelope] = loop.create_future()
         self._pending[key] = fut
 
         try:
             await publish_coro
-            return await asyncio.wait_for(fut, timeout=timeout)
+            # Scope the relabel to the wait_for: a TimeoutError raised by the
+            # *publish* coroutine must keep its own meaning, not become an
+            # "ACK timeout".
+            try:
+                return await asyncio.wait_for(fut, timeout=timeout)
+            except asyncio.TimeoutError as e:
+                from kamio.errors import KamioTimeoutError
+
+                raise KamioTimeoutError(
+                    f"{self.__class__.__name__} timed out waiting for ACK "
+                    f"(target={target_id}, cind={cind}, timeout={timeout}s)"
+                ) from e
         finally:
             # Only remove the entry if it is still *our* future, so a
             # concurrently-registered request with a reused key is not

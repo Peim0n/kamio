@@ -61,8 +61,8 @@ class SmartLight(Device):
     @command
     async def toggle(self):
         """Переключить питание."""
-        self.power = not self.power
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        return {"power": self.power.get()}
 
     @command
     async def fail_command(self):

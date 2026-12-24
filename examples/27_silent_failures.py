@@ -8,7 +8,7 @@
 
 Список тихих отказов:
 
-1.  Изменение state вне event loop: применяется локально, НЕ публикуется
+1.  Прямое присваивание state-полю: AttributeError (запрещено, нужен set())
 2.  Ошибка driver.execute в handle_state: in-memory update пропускается,
     логируется, НЕ пробрасывается
 3.  Неизвестные/незаписываемые поля в handle_state: DEBUG, тихо игнорируются
@@ -17,7 +17,7 @@
 6.  Невалидный envelope from_json: возвращает None
 7.  Envelope data/meta не dict: тихо становится пустым dict
 8.  EventBus filter exception: подписчик пропускается
-9.  Telemetry driver read exception: DEBUG, поле пропускается
+9.  Ошибка driver.read при публикации telemetry: пробрасывается, кэш не публикуется
 10. NaN/None telemetry: тихо фильтруется
 11. Hot reload handler error: логируется, но считается «обработанным»
 12. Plugin rule removal failure: warning, правило остаётся «осиротевшим»
@@ -99,13 +99,13 @@ class _Light(Device):
     power: bool = state(default=False, writable=True)
     brightness: int = state(default=100, min=0, max=255, writable=True)
     read_only: int = state(default=42, writable=False)
-    temperature: float = telemetry(default=0.0, unit="°C", freq="10s")
+    temperature: float = telemetry(default=0.0, unit="°C")
     setpoint: float = config(default=22.0)
 
     @command
     async def toggle(self):
-        self.power = not self.power
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        return {"power": self.power.get()}
 
 
 class _FailingDriver(MockHardwareDriver):
@@ -131,7 +131,6 @@ class _RawValueDriver(MockHardwareDriver):
 
     async def read(self, field_name: str, params: Optional[dict] = None) -> Any:
         # Возвращает raw value, а не {"status": "ok", "data": ...}
-        # read_telemetry_value обрабатывает оба случая
         return 23.5
 
 
@@ -143,43 +142,20 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
     """Все тихие отказы фреймворка."""
 
     # ======================================================================
-    # 1. State change вне event loop: применяется локально, НЕ публикуется
+    # 1. Прямое присваивание state-полю: AttributeError
     # ======================================================================
-    async def test_01_state_change_outside_event_loop(self):
-        """Изменение state поля вне event loop применяется локально, но НЕ публикуется.
-
-        НЕВЕРНО: менять state поля в синхронном коде вне event loop и
-        рассчитывать, что изменение дойдёт до MQTT.
-
-        ПРАВИЛЬНО: менять state поля только внутри async-контекста (event loop),
-        либо использовать _set_state() для локального обновления без публикации.
-        """
+    async def test_01_state_assignment_rejected(self):
+        """Прямое присваивание не меняет состояние и не публикуется."""
         light = _Light()
         light.node = _MockDeviceNode("light_1")
+        with self.assertRaisesRegex(AttributeError, "ctx.set_state"):
+            light.power = True
+        self.assertFalse(light.power.get())
+        self.assertEqual(light.node.published, [])
 
-        # НЕВЕРНО: меняем state вне event loop
-        # __setattr__ ловит RuntimeError (нет running loop), закрывает корутину,
-        # логирует warning, но значение применено локально
-        light.power = True
-
-        # Значение применено локально — это доказывается
-        self.assertTrue(light.power, "Значение должно быть применено локально")
-
-        # Но публикация НЕ состоялась — published пуст
-        self.assertEqual(
-            len(light.node.published), 0,
-            "Публикация не должна произойти вне event loop"
-        )
-
-        # ПРАВИЛЬНО: меняем state внутри event loop (мы уже в async-тесте)
-        light.power = False
-        await asyncio.sleep(0.01)  # даём задаче на публикацию выполниться
-
-        # Теперь публикация состоялась
-        self.assertGreaterEqual(
-            len(light.node.published), 1,
-            "Публикация должна произойти внутри event loop"
-        )
+        await light.power.set(True)
+        self.assertTrue(light.power.get())
+        self.assertEqual(len(light.node.published), 1)
 
     # ======================================================================
     # 2. Driver execute failure: in-memory update пропускается
@@ -202,7 +178,7 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
         light.node = _MockDeviceNode("light_1")
 
         # brightness=100 по умолчанию
-        self.assertEqual(light.brightness, 100)
+        self.assertEqual(light.brightness.get(), 100)
 
         # Пытаемся изменить brightness через handle_state
         # Драйвер упадёт → in-memory update пропущен → исключение НЕ пробрасывается
@@ -216,7 +192,7 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
 
         # Значение осталось прежним — in-memory update пропущен
         self.assertEqual(
-            light.brightness, 100,
+            light.brightness.get(), 100,
             "Значение не должно измениться при ошибке драйвера"
         )
 
@@ -251,7 +227,7 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
             "Только writable state поля должны применяться"
         )
         # read_only не изменился
-        self.assertEqual(light.read_only, 42)
+        self.assertEqual(light.read_only.get(), 42)
         # setpoint не изменился (это config, не state)
         self.assertEqual(light.setpoint, 22.0)
 
@@ -439,11 +415,11 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
             # Падающий фильтр: KeyError
             return data["nonexistent_key"] > 0
 
-        async def subscriber_a(data: dict):
-            received.append({"a": data.get("value")})
+        async def subscriber_a(env: dict):
+            received.append({"a": env["data"].get("value")})
 
-        async def subscriber_b(data: dict):
-            received.append({"b": data.get("value")})
+        async def subscriber_b(env: dict):
+            received.append({"b": env["data"].get("value")})
 
         # subscriber_a с падающим фильтром
         bus.subscribe("test_event", subscriber_a, filter_fn=bad_filter)
@@ -460,40 +436,19 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(received[0], {"b": 42})
 
     # ======================================================================
-    # 9. Telemetry driver read exception: DEBUG, field skipped
+    # 9. Driver read exception propagates; cached sample not published
     # ======================================================================
-    async def test_09_telemetry_driver_read_exception_debug_skip(self):
-        """Исключение при driver.read в handle_telemetry_update: DEBUG, поле пропускается.
-
-        handle_telemetry_update вызывает read_telemetry_value для каждого поля.
-        Если driver.read падает, ошибка логируется на DEBUG, поле пропускается.
-        Другие поля продолжают обрабатываться. Исключение НЕ пробрасывается.
-
-        НЕВЕРНО: рассчитывать, что ошибка чтения telemetry остановит цикл.
-        ПРАВИЛЬНО: мониторить логи DEBUG для диагностики пропущенных полей.
-        """
+    async def test_09_driver_error_does_not_publish_cached_sample(self):
+        """Явное чтение не подменяет ошибку значением из кэша."""
         driver = _FailingDriver()
         light = _Light(driver=driver)
         light.node = _MockDeviceNode("light_1")
-
-        # Устанавливаем значение telemetry поля напрямую (через _set_state)
         light._set_state(temperature=25.0)
 
-        # handle_telemetry_update для ["temperature"]
-        # driver.read упадёт → поле пропущено
-        # Но т.к. temperature уже установлено как атрибут, оно будет прочитано
-        # из атрибута (fallback). Проверим это поведение:
-        data = await light.handle_telemetry_update(["temperature"])
-
-        # driver.read упал, но атрибут temperature=25.0 существует
-        # → val = None (от driver), затем getattr(self, "temperature") = 25.0
-        self.assertIsNotNone(data, "Telemetry должна быть собрана из атрибута")
-        self.assertEqual(data["temperature"], 25.0)
-
-        # Теперь проверим с полем, которого нет как атрибута
-        data2 = await light.handle_telemetry_update(["nonexistent_telemetry"])
-        # driver.read упадёт, атрибута нет → val = None → пропущено
-        self.assertIsNone(data2, "Несуществующее поле должно дать None")
+        with self.assertRaises(ConnectionError):
+            await light.temperature.publish(await driver.read("temperature"))
+        self.assertEqual(light.temperature.get(), 25.0)
+        self.assertEqual(light.node.published, [])
 
     # ======================================================================
     # 10. NaN/None telemetry: silently filtered
@@ -501,7 +456,7 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
     async def test_10_nan_and_none_telemetry_silently_filtered(self):
         """NaN и None в telemetry тихо фильтруются.
 
-        handle_telemetry_update пропускает:
+        publish_telemetry пропускает:
         - None значения (continue)
         - NaN float значения (val != val check, continue)
         Но 0, False, "" (пустая строка) — ВКЛЮЧАЮТСЯ (falsy-but-valid).
@@ -512,21 +467,16 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
         """
         # Создаём устройство с telemetry полями
         class _SensorDevice(Device):
-            temp: float = telemetry(default=0.0, unit="°C", freq="5s")
-            hum: float = telemetry(default=0.0, unit="%", freq="5s")
-            counter: int = telemetry(default=0, freq="5s")
-            flag: bool = telemetry(default=False, freq="5s")
+            temp: float = telemetry(default=0.0, unit="°C")
+            hum: float = telemetry(default=0.0, unit="%")
+            counter: int = telemetry(default=0)
+            flag: bool = telemetry(default=False)
 
         dev = _SensorDevice()
         dev.node = _MockDeviceNode("sensor_1")
 
-        # Устанавливаем значения напрямую через _set_state
-        dev._set_state(temp=float("nan"))    # NaN → будет отфильтрован
-        dev._set_state(hum=None)              # None → будет отфильтрован
-        dev._set_state(counter=0)             # 0 → ВКЛЮЧАЕТСЯ (falsy-but-valid)
-        dev._set_state(flag=False)            # False → ВКЛЮЧАЕТСЯ (falsy-but-valid)
-
-        data = await dev.handle_telemetry_update(["temp", "hum", "counter", "flag"])
+        await dev.publish_telemetry(temp=float("nan"), hum=None, counter=0, flag=False)
+        data = dev.node.published[-1].data
 
         # temp (NaN) и hum (None) отфильтрованы
         self.assertNotIn("temp", data, "NaN должен быть отфильтрован")
@@ -572,8 +522,8 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
             len(errors_received), 1,
             "Событие hot_reload_error должно быть опубликовано"
         )
-        self.assertEqual(errors_received[0]["file_path"], "/fake/path.py")
-        self.assertIn("Handler crashed", errors_received[0]["error"])
+        self.assertEqual(errors_received[0]["data"]["file_path"], "/fake/path.py")
+        self.assertIn("Handler crashed", errors_received[0]["data"]["error"])
 
     # ======================================================================
     # 12. Plugin rule removal failure: warning, orphaned
@@ -666,24 +616,14 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
     async def test_14_mock_driver_read_returns_raw_value(self):
         """Mock driver read возвращает raw value (не dict с ключом 'data').
 
-        TelemetryMixin.read_telemetry_value проверяет:
-        - Если result — dict с ключом "data": возвращает result["data"]
-        - Иначе: возвращает result как есть
-
-        MockHardwareDriver.read возвращает self.state.get(field_name) —
-        это raw value, не обёрнутый в dict. read_telemetry_value
-        корректно обрабатывает оба случая.
-
-        НЕВЕРНО: рассчитывать, что все драйверы возвращают {"data": value}.
-        ПРАВИЛЬНО: read_telemetry_value уже обрабатывает оба формата.
+        Код устройства явно разбирает ответ выбранного драйвера.
         """
         driver = _RawValueDriver()
         light = _Light(driver=driver)
         light.node = _MockDeviceNode("light_1")
 
-        # read_telemetry_value вызывает driver.read("temperature")
         # _RawValueDriver.read возвращает 23.5 (float, не dict)
-        val = await light.read_telemetry_value("temperature")
+        val = await driver.read("temperature")
         self.assertEqual(val, 23.5, "Raw value должен быть возвращён как есть")
 
         # Теперь проверим со стандартным MockHardwareDriver
@@ -695,7 +635,7 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
         light2 = _Light(driver=std_driver)
         light2.node = _MockDeviceNode("light_2")
 
-        val2 = await light2.read_telemetry_value("temperature")
+        val2 = await std_driver.read("temperature")
         self.assertEqual(val2, 18.5, "MockHardwareDriver тоже возвращает raw value")
 
         # Если драйвер возвращает dict с "data", извлекается data
@@ -708,7 +648,8 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
         light3 = _Light(driver=dict_driver)
         light3.node = _MockDeviceNode("light_3")
 
-        val3 = await light3.read_telemetry_value("temperature")
+        result = await dict_driver.read("temperature")
+        val3 = result["data"]
         self.assertEqual(val3, 99.9, "Dict с 'data' должен извлечь data")
 
 

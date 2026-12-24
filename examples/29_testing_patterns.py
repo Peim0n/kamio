@@ -11,7 +11,7 @@
 Что демонстрирует:
     - Unit-тестирование устройств (валидация, handle_state, handle_command)
     - Тестирование правил с mock RuleEvent
-    - Тестирование телеметрии (handle_telemetry_update)
+    - Тестирование телеметрии (publish_telemetry)
     - MockHardwareDriver для изоляции от железа
     - Тестирование EventBus и Hooks
     - Тестирование плагинов (load/unload)
@@ -52,34 +52,28 @@ class TestLight(Device):
     power: bool = state(default=False, writable=True)
     brightness: int = state(default=100, min=0, max=255, writable=True)
     mode: str = state(default="auto", choices=("auto", "manual", "off"), writable=True)
-    temperature: float = telemetry(default=22.0, unit="°C", freq="5s")
+    temperature: float = telemetry(default=22.0, unit="°C")
     button_pressed = event(description="Кнопка нажата")
     location: str = config(default="living_room")
 
     @command
     async def toggle(self):
-        self.power = not self.power
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        return {"power": self.power.get()}
 
     @command
     async def set_brightness(self, value: int):
-        self.brightness = max(0, min(255, value))
-        return {"brightness": self.brightness}
+        await self.brightness.set(max(0, min(255, value)))
+        return {"brightness": self.brightness.get()}
 
 
 class TestSensor(Device):
     """Датчик с телеметрией."""
 
-    value: float = telemetry(default=0.0, unit="°C", freq="1s", min=-50, max=150)
+    value: float = telemetry(default=0.0, unit="°C", min=-50, max=150)
 
-    async def handle_telemetry_update(self, field_names: list[str]) -> Optional[dict[str, Any]]:
-        """Кастомная логика сбора телеметрии."""
-        result: dict[str, Any] = {}
-        for fn in field_names:
-            if fn == "value":
-                # Имитация чтения значения
-                result[fn] = 25.5
-        return result if result else None
+    async def sample(self):
+        await self.value.publish(25.5)
 
 
 # =====================================================================
@@ -106,7 +100,7 @@ def test_validation():
     light._validate_value(f_brightness, 100)
     light._validate_value(f_mode, "auto")
     light._validate_value(f_power, True)
-    assert light.brightness == 100
+    assert light.brightness.get() == 100
     logger.info("  ✓ Правильные значения проходят валидацию")
 
     # min/max violation
@@ -178,17 +172,17 @@ async def test_handle_state():
     # Применяем изменения
     changes = await light.handle_state({"power": True, "brightness": 200})
     assert changes.get("power") == True or "power" in changes
-    assert light.power == True
-    assert light.brightness == 200
+    assert light.power.get() == True
+    assert light.brightness.get() == 200
     logger.info(f"  ✓ handle_state применил изменения: {changes}")
 
     # Атомарность: если одно поле невалидно, none применяются
-    original_brightness = light.brightness
+    original_brightness = light.brightness.get()
     try:
         await light.handle_state({"brightness": 999, "mode": "auto"})
         assert False, "Должно быть ValueError"
     except ValueError:
-        assert light.brightness == original_brightness, "brightness не должен измениться"
+        assert light.brightness.get() == original_brightness, "brightness не должен измениться"
         logger.info("  ✓ Атомарность: при ошибке none поля применены")
 
     # Unknown fields silently ignored
@@ -214,17 +208,17 @@ async def test_handle_command():
     logger.info("=== Тест 3: handle_command ===")
 
     light = TestLight()
-    light.power = False
+    await light.power.set(False)
 
     # Команда toggle
     result = await light.handle_command("toggle", {})
     assert result is not None
-    assert light.power == True
-    logger.info(f"  ✓ toggle: power={light.power}, result={result}")
+    assert light.power.get() == True
+    logger.info(f"  ✓ toggle: power={light.power.get()}, result={result}")
 
     # Команда с параметрами
     result = await light.handle_command("set_brightness", {"value": 150})
-    assert light.brightness == 150
+    assert light.brightness.get() == 150
     logger.info(f"  ✓ set_brightness(150): result={result}")
 
     # set_ prefix auto-routing (HA compatibility)
@@ -269,11 +263,12 @@ async def test_rules():
         description="Test rule",
     )
 
-    # Создаём mock RuleEvent
+    # Создаём mock RuleEvent — data вложен по device_id, плоский доступ
+    # через event.changes / event.get("power")
     event = RuleEvent(
         device_id="light_1",
         kind="state_change",
-        data={"power": True, "old_value": False, "new_value": True},
+        data={"light_1": {"power": True, "old_value": False, "new_value": True}},
     )
 
     # Вызываем правило напрямую
@@ -316,40 +311,19 @@ async def test_rules():
 
 
 async def test_telemetry():
-    """Тестирование handle_telemetry_update."""
-    logger.info("=== Тест 5: Телеметрия ===")
-
+    """Проверяет публикацию показаний и снимок."""
     sensor = TestSensor()
+    node = MagicMock(device_id="sensor")
+    node.publish = AsyncMock()
+    sensor.node = node
+    await sensor.sample()
+    assert sensor.get_telemetry_snapshot()["value"] == 25.5
+    assert node.publish.await_args.args[0].data == {"value": 25.5}
 
-    # Вызываем handle_telemetry_update напрямую
-    result = await sensor.handle_telemetry_update(["value"])
-    assert result is not None
-    assert result.get("value") == 25.5
-    logger.info(f"  ✓ handle_telemetry_update вернул: {result}")
-
-    # Пустой список полей
-    result = await sensor.handle_telemetry_update([])
-    logger.info(f"  ✓ Пустой список полей: result={result}")
-
-    # get_telemetry_snapshot
-    snapshot = sensor.get_telemetry_snapshot()
-    assert "value" in snapshot
-    logger.info(f"  ✓ get_telemetry_snapshot: {snapshot}")
-
-    # NaN фильтрация
-    import math
-
-    class NaNSensor(Device):
-        bad_value: float = telemetry(default=float("nan"), unit="test")
-
-    nan_sensor = NaNSensor()
-    result = await nan_sensor.handle_telemetry_update(["bad_value"])
-    # NaN должен быть отфильтрован
-    if result:
-        assert "bad_value" not in result or not math.isnan(result.get("bad_value", 0))
-    logger.info(f"  ✓ NaN фильтрация: result={result}")
-
-    logger.info("  Тест 5 пройден\n")
+    await sensor.publish_telemetry()
+    await sensor.value.publish(float("nan"))
+    node.publish.assert_awaited_once()
+    logger.info("  ✓ Пустой пакет и NaN не публикуются")
 
 
 # =====================================================================
@@ -413,9 +387,10 @@ async def test_event_bus():
     # Публикация
     await bus.publish("test_event", {"key": "value"})
     assert len(received) == 1
-    assert received[0].get("key") == "value"
-    # timestamp добавляется автоматически
-    assert "timestamp" in received[0]
+    # Подписчик получает конверт {"type", "ts", "data"} — payload в ["data"]
+    assert received[0]["data"].get("key") == "value"
+    # ts добавляется автоматически на каждую публикацию
+    assert "ts" in received[0]
     logger.info(f"  ✓ Событие получено: {received[0]}")
 
     # Приоритеты
@@ -548,7 +523,7 @@ def test_config():
             {
                 "mqtt_broker": "mqtt://test:1883",
                 "log_level": "DEBUG",
-                "telemetry_min_freq": "0.5",
+                "poll_interval": "0.5",
                 "custom_setting": "hello",
                 "nested": {"key": "value", "number": 42},
             },
@@ -574,7 +549,7 @@ def test_config():
         logger.info(f"  ✓ get('nested.number') = {val}")
 
         # get() с cast
-        val = cfg.get("telemetry_min_freq", cast=float)
+        val = cfg.get("poll_interval", cast=float)
         assert val == 0.5
         logger.info(f"  ✓ get с cast=float: {val}")
 
@@ -621,33 +596,25 @@ def test_kwargs():
     # kwargs применяются к state/config полям
     light = TestLight(power=True, brightness=50, mode="manual", location="kitchen")
 
-    # DEBUG: проверить что фактически установлено
-    import os as _os
-
-    _dbg_path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "debug29.txt")
-    with open(_dbg_path, "w", encoding="utf-8") as _f:
-        _f.write(f"Kamio_FIELDS keys = {list(TestLight.Kamio_FIELDS.keys())}\n")
-        _f.write(f"'power' in Kamio_FIELDS = {'power' in TestLight.Kamio_FIELDS}\n")
-        _f.write(f"light.__dict__ = {light.__dict__}\n")
-        _f.write(f"light.power = {light.power!r}\n")
-
-    assert light.power == True
-    assert light.brightness == 50
-    assert light.mode == "manual"
+    assert light.power.get() == True
+    assert light.brightness.get() == 50
+    assert light.mode.get() == "manual"
     assert light.location == "kitchen"
     logger.info(
-        f"  ✓ kwargs применены: power={light.power}, brightness={light.brightness}, mode={light.mode}, location={light.location}"
+        f"  ✓ kwargs применены: power={light.power.get()}, brightness={light.brightness.get()}, mode={light.mode.get()}, location={light.location}"
     )
 
-    # kwargs bypass validation (известный подводный камень!)
-    # Можно установить невалидное значение через kwargs
-    bad_light = TestLight(brightness=999)  # > max=255
-    assert bad_light.brightness == 999  # валидация НЕ применялась!
-    logger.info("  ⚠️  Подводный камень: kwargs bypass валидацию (brightness=999 принято)")
+    # kwargs валидируются (раньше обходили валидацию — подводный камень закрыт)
+    try:
+        TestLight(brightness=999)  # > max=255
+        assert False, "ожидался ValueError"
+    except ValueError:
+        pass
+    logger.info("  ✓ kwargs валидируются: brightness=999 -> ValueError")
 
     # _apply_defaults тоже bypass валидацию
     light2 = TestLight()
-    assert light2.brightness == 100  # default
+    assert light2.brightness.get() == 100  # default
     logger.info("  ✓ _apply_defaults устанавливает defaults")
 
     logger.info("  Тест 10 пройден\n")
@@ -673,7 +640,7 @@ def test_pytest_fixtures_pattern():
         return EventBus()
 
     light = make_light(power=True)
-    assert light.power == True
+    assert light.power.get() == True
 
     bus = make_bus()
     assert bus is not None
@@ -681,8 +648,8 @@ def test_pytest_fixtures_pattern():
 
     # Паттерн: mock MQTT client
     mock_mqtt = MagicMock()
-    mock_mqtt._kamio_wait_for_suback = AsyncMock()
-    mock_mqtt._kamio_wait_for_unsuback = AsyncMock()
+    mock_mqtt.kamio_wait_for_suback = AsyncMock()
+    mock_mqtt.kamio_wait_for_unsuback = AsyncMock()
     mock_mqtt.subscribe = MagicMock(return_value=1)
     mock_mqtt.unsubscribe = MagicMock(return_value=2)
     mock_mqtt.publish = MagicMock()
@@ -714,7 +681,7 @@ def test_echo_suppression():
 
     # _set_state bypass echo suppression
     light._set_state(power=True)
-    assert light.power == True
+    assert light.power.get() == True
     assert len(light._echo_cache) == 0  # не добавляется в cache
     logger.info("  ✓ _set_state bypass echo suppression")
 

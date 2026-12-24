@@ -19,17 +19,21 @@ class RuleEvent:
     Passed as the first argument to every rule function.
 
     Attributes:
-        data:       Changed field values  ``{"power": True, ...}``.  For interval
-                    rules, a ``{device_id: {field: value}}`` snapshot of all
-                    states shared with other rules until the next state update.
+        data:       Changed values / state in unified nested form
+                    ``{device_id: {field: value}}``.  For interval rules this
+                    is a snapshot of *all* device states; for event rules it
+                    contains just the triggering device's changed fields.
                     Treat it as read-only in both cases.
+        changes:    Convenience view of :attr:`data` for the triggering
+                    device — ``data[device_id]`` for event rules, the full
+                    snapshot for interval rules (``device_id is None``).
         device_id:  ID of the device that triggered the rule, or ``None`` for interval rules.
         kind:       ``"event"`` for device-triggered rules, ``"interval"`` for timer rules.
 
     Example rule function signature::
 
         async def on_motion(event: RuleEvent, app: KamioApp):
-            if event.data.get("motion_detected"):
+            if event.get("motion_detected"):
                 ...
     """
 
@@ -40,9 +44,26 @@ class RuleEvent:
         self.device_id = device_id
         self.kind = kind
 
+    @property
+    def changes(self) -> Dict[str, Any]:
+        """Field values of the triggering device.
+
+        For event rules this is ``data[device_id]`` (the changed fields);
+        for interval rules ``device_id`` is ``None`` and the full state
+        snapshot is returned instead.
+        """
+        if self.device_id is None:
+            return self.data
+        return self.data.get(self.device_id, {})
+
     def get(self, key: str, default: Any = None) -> Any:
-        """Return the value for a key from the event data, or default."""
-        return self.data.get(key, default)
+        """Return ``changes[key]`` or ``default``.
+
+        For event rules ``key`` is a field name of the triggering device
+        (``event.get("power")``).  For interval rules it is a device id
+        (``event.get("lamp1")`` returns that device's state dict).
+        """
+        return self.changes.get(key, default)
 
     def __repr__(self) -> str:
         """Return a developer-friendly representation."""
@@ -67,6 +88,15 @@ class Rule:
                       Mutually exclusive with ``fields``-based triggering.
         fields:       Field names that must appear in the update to trigger the rule.
                       Ignored for interval rules.
+        watch:        Instance-level watch map ``{device_id: [field, ...]}``.
+                      The rule is evaluated whenever one of the listed fields
+                      of the listed device changes.  Mutually exclusive with
+                      ``device_class``/``fields``/``interval``.
+        condition:    Optional callable ``condition(state) -> bool`` evaluated
+                      against the ``{device_id: {field: value}}`` state
+                      snapshot after a trigger match; the rule only runs when
+                      it returns a truthy value.  Not allowed for interval
+                      rules.
         enabled:      Start enabled (default ``True``).  Can be toggled at runtime
                       via ``rule.enabled = False``.
         run_on_start: If ``True`` and ``interval`` is set, execute the rule once
@@ -83,6 +113,8 @@ class Rule:
         enabled: bool = True,
         run_on_start: bool = False,
         description: Optional[str] = None,
+        watch: Optional[Dict[str, List[str]]] = None,
+        condition: Optional[Callable[[Any], bool]] = None,
     ):
         if interval is not None:
             if not isinstance(interval, (int, float)) or isinstance(interval, bool):
@@ -91,10 +123,40 @@ class Rule:
                 # asyncio.sleep(0) would make the interval loop a busy-spin
                 # that re-runs the rule every event-loop tick.
                 raise ValueError(f"Rule interval must be positive, got {interval!r}")
+        if watch is not None and interval is not None:
+            raise ValueError("Rule cannot combine 'watch' with 'interval'")
+        if watch is not None and (device_class is not None or fields is not None):
+            raise ValueError(
+                "Rule cannot combine 'watch' with 'device'/'fields' — "
+                "watch already selects devices and fields explicitly"
+            )
+        if condition is not None and interval is not None:
+            raise ValueError("Rule cannot combine 'condition' with 'interval'")
+        if condition is not None and not callable(condition):
+            raise TypeError(f"Rule condition must be callable, got {condition!r}")
+        if watch is not None:
+            if not isinstance(watch, dict) or not watch:
+                raise ValueError(
+                    f"Rule watch must be a non-empty dict {{device_id: [fields]}}, got {watch!r}"
+                )
+            for dev_id, watched_fields in watch.items():
+                if not isinstance(dev_id, str) or not dev_id:
+                    raise ValueError(f"Rule watch device id must be a non-empty str, got {dev_id!r}")
+                if (
+                    not isinstance(watched_fields, (list, tuple))
+                    or not watched_fields
+                    or not all(isinstance(f, str) and f for f in watched_fields)
+                ):
+                    raise ValueError(
+                        f"Rule watch fields for '{dev_id}' must be a non-empty list of str, "
+                        f"got {watched_fields!r}"
+                    )
         self.func = func
         self.device_class = device_class
         self.interval = interval
         self.fields = fields
+        self.watch = {k: list(v) for k, v in watch.items()} if watch is not None else None
+        self.condition = condition
         self.enabled = enabled
         self.run_on_start = run_on_start
         self.description = description or (func.__doc__ if func.__doc__ else "")
@@ -104,6 +166,22 @@ class Rule:
         # cached per function object since signatures never change.
         self._param_count_func: Optional[Callable[..., Any]] = None
         self._param_counts: Dict[bool, int] = {}
+
+    def _matches_device_class(self, device_instance: "Device") -> bool:
+        """Return True when ``device_instance`` belongs to ``self.device_class``.
+
+        ``isinstance`` covers the normal case; the ``device_type()`` fallback
+        keeps rules bound for instances created *before* a hot reload swapped
+        in a new class object — the old instance is no longer an ``isinstance``
+        of the reloaded class but is still the same device type, so its
+        ``@rule`` methods must still be invoked bound (otherwise the unbound
+        method would silently receive the ``RuleEvent`` as ``self``).
+        """
+        if isinstance(device_instance, self.device_class):
+            return True
+        inst_type = getattr(type(device_instance), "device_type", None)
+        rule_type = getattr(self.device_class, "device_type", None)
+        return callable(inst_type) and callable(rule_type) and inst_type() == rule_type()
 
     def _param_count(self, func_to_call: Callable[..., Any], bound: bool) -> int:
         """Return ``len(signature(func_to_call).parameters)``, cached per rule function."""
@@ -121,6 +199,12 @@ class Rule:
         """Return the string device type this rule filters by, or ``None``."""
         if self.device_class is None:
             return None
+        # Prefer the class's own device_type() — it may be overridden to a
+        # value that differs from __name__.lower(), and the rules engine
+        # indexes/looks up rules by device_instance.device_type().
+        device_type_fn = getattr(self.device_class, "device_type", None)
+        if callable(device_type_fn):
+            return device_type_fn()
         return self.device_class.__name__.lower()
 
     async def run(
@@ -145,14 +229,16 @@ class Rule:
 
         try:
             # Check if this is a device-level rule (unbound method from device class).
-            # Device-level rules are registered via @rule decorator on device methods.
-            # They have _is_rule attribute and belong to a Device subclass.
-            # We detect this by checking that the function has _is_rule AND its
-            # __qualname__ contains a "." (indicating it's a method, not a plain function).
+            # Device-level rules are registered via @rule decorator on device methods
+            # and carry _is_rule; the rule's device_class tells us which instance
+            # type the method belongs to.  Matching on the class — not on
+            # __qualname__ heuristics — means a nested function can never be
+            # misdetected as a device method.
             is_device_level_rule = (
                 device_instance is not None
+                and isinstance(self.device_class, type)
                 and getattr(self.func, "_is_rule", False)
-                and "." in getattr(self.func, "__qualname__", "")
+                and self._matches_device_class(device_instance)
             )
 
             if is_device_level_rule:
@@ -174,11 +260,27 @@ class Rule:
             self.last_run = time.time()
             snapshot = dict(event.data)
             await app.hooks.trigger("on_rule_triggered", self, snapshot)
-            await app.event_bus.publish("rule_triggered", {"rule": self, "snapshot": snapshot})
+            await app.event_bus.publish(
+                "rule_triggered",
+                {
+                    "rule": self,
+                    "rule_name": getattr(self.func, "__name__", str(self.func)),
+                    "device_id": event.device_id,
+                    "snapshot": snapshot,
+                },
+            )
         except Exception as e:
             logger.error(f"Error executing rule '{self.func.__name__}': {e}", exc_info=True)
             await app.hooks.trigger("on_rule_failed", self, e)
-            await app.event_bus.publish("rule_failed", {"rule": self, "error": e})
+            await app.event_bus.publish(
+                "rule_failed",
+                {
+                    "rule": self,
+                    "rule_name": getattr(self.func, "__name__", str(self.func)),
+                    "device_id": event.device_id,
+                    "error": str(e),
+                },
+            )
 
 
 class RuleEngine:
@@ -201,6 +303,9 @@ class RuleEngine:
         self._bg_tasks: set[asyncio.Task] = set()
         self._is_running = False
         self._event_rules_by_type: Dict[Optional[str], List[Rule]] = defaultdict(list)
+        # Instance-level watch rules (rule.watch is not None) — matched by
+        # device_id + field intersection in handle_device_update.
+        self._watch_rules: List[Rule] = []
         # Base-class device types per device class (weak keys so hot-reloaded
         # classes can be garbage-collected).
         self._base_types_cache: "weakref.WeakKeyDictionary[type, Tuple[str, ...]]" = (
@@ -223,7 +328,10 @@ class RuleEngine:
         """
         self.rules.append(rule)
         if rule.interval is None:
-            self._event_rules_by_type[rule.device_type].append(rule)
+            if rule.watch is not None:
+                self._watch_rules.append(rule)
+            else:
+                self._event_rules_by_type[rule.device_type].append(rule)
         if self._is_running and rule.interval is not None:
             self._start_interval_rule(rule)
 
@@ -239,31 +347,38 @@ class RuleEngine:
         if rule in self.rules:
             self.rules.remove(rule)
         if rule.interval is None:
-            indexed = self._event_rules_by_type.get(rule.device_type, [])
-            if rule in indexed:
-                indexed.remove(rule)
+            if rule.watch is not None:
+                if rule in self._watch_rules:
+                    self._watch_rules.remove(rule)
+            else:
+                indexed = self._event_rules_by_type.get(rule.device_type, [])
+                if rule in indexed:
+                    indexed.remove(rule)
 
     async def set_rules(self, rules: list) -> None:
         """Replace the entire rule set atomically and rebuild the index.
 
-        Intended for rollback scenarios (e.g. hot-reload failure).  Interval
-        tasks of removed rules are cancelled and awaited so they can clean
-        up before the new rule set takes effect.  The engine should be
-        stopped before calling this if it is running.
+        Intended for rollback scenarios (e.g. hot-reload failure).  The swap
+        and the index rebuild happen inside the lock so
+        ``handle_device_update`` never observes a half-updated set.  Removed
+        rules' interval tasks are then cancelled and awaited *outside* the
+        lock: ``add_rule``/``remove_rule`` are synchronous and cannot take
+        ``self._lock``, so cancelling first would open a window where a
+        rule added mid-``gather`` is silently discarded by the swap.
 
-        Acquires the engine lock to prevent ``handle_device_update`` from
-        reading a partially-replaced rule list.
+        The engine should be stopped before calling this if it is running.
         """
         async with self._lock:
+            removed = [r for r in self.rules if r not in rules]
+            self.rules[:] = list(rules)
+            self._rebuild_index()
             cancelled = []
-            for rule in list(self.rules):
+            for rule in removed:
                 if rule.task and not rule.task.done():
                     rule.task.cancel()
                     cancelled.append(rule.task)
-            if cancelled:
-                await asyncio.gather(*cancelled, return_exceptions=True)
-            self.rules[:] = list(rules)
-            self._rebuild_index()
+        if cancelled:
+            await asyncio.gather(*cancelled, return_exceptions=True)
 
     async def start(self):
         """
@@ -338,10 +453,14 @@ class RuleEngine:
             and for rollback by :class:`HotReloadManager`.
         """
         self._event_rules_by_type.clear()
+        self._watch_rules.clear()
         for rule in self.rules:
             if rule.interval is not None:
                 continue
-            self._event_rules_by_type[rule.device_type].append(rule)
+            if rule.watch is not None:
+                self._watch_rules.append(rule)
+            else:
+                self._event_rules_by_type[rule.device_type].append(rule)
 
     def _base_device_types(self, cls: type) -> Tuple[str, ...]:
         """Return the non-empty ``device_type()`` of each base in ``cls.__mro__``, cached."""
@@ -373,8 +492,11 @@ class RuleEngine:
         device_instance = self.app.registry.get_instance(device_id)
         device_type = device_instance.device_type() if device_instance else None
 
+        # Unified nested form {device_id: {field: value}} — the same shape
+        # interval rules see, so event and interval rules read event.data
+        # identically.
         wrapped_snapshot = RuleEvent(
-            data=snapshot,
+            data={device_id: dict(snapshot)},
             device_id=device_id,
             kind="event",
         )
@@ -389,7 +511,9 @@ class RuleEngine:
                 if device_instance:
                     for base_type in self._base_device_types(type(device_instance)):
                         candidates.extend(self._event_rules_by_type.get(base_type, []))
+            candidates.extend(self._watch_rules)
 
+            state_snapshot = None
             seen = set()
             scheduled: List[Tuple[Rule, Coroutine[Any, Any, Any]]] = []
             for rule in candidates:
@@ -400,6 +524,23 @@ class RuleEngine:
                     continue
                 if rule.fields and not any(field in snapshot for field in rule.fields):
                     continue
+                if rule.watch is not None:
+                    watched = rule.watch.get(device_id)
+                    if watched is None or not any(f in snapshot for f in watched):
+                        continue
+                if rule.condition is not None:
+                    if state_snapshot is None:
+                        state_snapshot = self.app.state.get_states_snapshot()
+                    try:
+                        if not rule.condition(state_snapshot):
+                            continue
+                    except Exception as cond_err:
+                        logger.error(
+                            f"Rule '{getattr(rule.func, '__name__', rule)}' "
+                            f"condition raised: {cond_err}",
+                            exc_info=cond_err,
+                        )
+                        continue
                 scheduled.append((rule, rule.run(wrapped_snapshot, self.app, device_instance)))
 
         if scheduled:

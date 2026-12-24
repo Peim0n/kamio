@@ -69,8 +69,8 @@ class SmartBulb(Device):
     @command
     async def toggle(self):
         """Переключить питание."""
-        self.power = not self.power
-        return {"power": self.power}
+        await self.power.set(not self.power.get())
+        return {"power": self.power.get()}
 
 
 # =====================================================================
@@ -87,13 +87,13 @@ class EnvironmentMonitor(Device):
     """
 
     temperature: float = telemetry(
-        default=22.0, unit="°C", freq="10s", description="Температура"
+        default=22.0, unit="°C", description="Температура"
     )
     humidity: float = telemetry(
-        default=45.0, unit="%", freq="10s", description="Влажность"
+        default=45.0, unit="%", description="Влажность"
     )
     co2: float = telemetry(
-        default=420.0, unit="ppm", freq="15s", description="CO2"
+        default=420.0, unit="ppm", description="CO2"
     )
 
 
@@ -124,14 +124,14 @@ class Thermostat(Device):
         default=False, writable=False, description="Активен ли нагрев"
     )
     current_temp: float = telemetry(
-        default=22.0, unit="°C", freq="10s", description="Текущая температура"
+        default=22.0, unit="°C", description="Текущая температура"
     )
 
     @command
     async def set_mode(self, value: str):
         """Установить режим (auto/manual/off)."""
-        self.mode = value
-        return {"mode": self.mode}
+        await self.mode.set(value)
+        return {"mode": self.mode.get()}
 
 
 # =====================================================================
@@ -156,26 +156,28 @@ class MessageBoard(Device):
 # Подписчики на события для логирования
 # =====================================================================
 
-async def on_device_added(data: Dict[str, Any]) -> None:
+async def on_device_added(env: Dict[str, Any]) -> None:
     """Логирование добавления устройства (встроенное событие).
 
+    Подписчики получают конверт {"type", "ts", "data"} — payload в data.
     При включённом HA Discovery, announce() вызывается автоматически
     после публикации этого события.
     """
+    data = env["data"]
     logger.info(
         f"[device_added] {data['device_id']} (type={data['device_type']}) "
         f"— HA discovery будет опубликован автоматически"
     )
 
 
-async def on_device_removed(data: Dict[str, Any]) -> None:
+async def on_device_removed(env: Dict[str, Any]) -> None:
     """Логирование удаления устройства.
 
     При включённом HA Discovery, clear() вызывается автоматически
     перед публикацией этого события, чтобы HA убрал сущности.
     """
     logger.info(
-        f"[device_removed] {data['device_id']} — HA discovery очищен"
+        f"[device_removed] {env['data']['device_id']} — HA discovery очищен"
     )
 
 
@@ -238,10 +240,10 @@ async def main():
 
     # Изменяем состояние — HA увидит обновление в state_topic
     await bulb.handle_state({"power": True, "brightness": 180})
-    logger.info(f"Bulb: power={bulb.power}, brightness={bulb.brightness}")
+    logger.info(f"Bulb: power={bulb.power.get()}, brightness={bulb.brightness.get()}")
 
     await thermostat.handle_state({"mode": "manual", "target_temp": 24.0})
-    logger.info(f"Thermostat: mode={thermostat.mode}, target_temp={thermostat.target_temp}")
+    logger.info(f"Thermostat: mode={thermostat.mode.get()}, target_temp={thermostat.target_temp.get()}")
 
     await asyncio.sleep(1)
 
@@ -431,7 +433,7 @@ async def demo_unmapped_field(app):
         power: bool = state(default=False, writable=True)
 
         # telemetry-поле — маппится (sensor)
-        voltage: float = telemetry(default=220.0, unit="V", freq="10s")
+        voltage: float = telemetry(default=220.0, unit="V")
 
     # Создаём экземпляр (без MQTT-узла, только для проверки маппинга)
     device = DeviceWithUnmappedFields()

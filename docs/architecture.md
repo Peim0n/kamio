@@ -17,7 +17,7 @@ Kamio/
       custom_nodes.py         #   CustomNodeFacadeMixin — register/list custom nodes
       hooks_events.py         #   HookEventFacadeMixin — hooks + event_bus shortcuts
   device.py                   # Device + @command
-  data_fields.py              # Field, state(), telemetry(), event(), config(), parse_freq()
+  data_fields.py              # Field, state(), telemetry(), event(), config()
   config.py                   # Config — JSON file + Kamio_* env variables
   discovery.py                # HADiscovery — Home Assistant MQTT Discovery (lazy)
   core/
@@ -32,7 +32,7 @@ Kamio/
     custom_nodes.py           # CustomNode ABC + CustomNodeManager
     handlers.py               # DeviceHandler — dispatcher: Envelope → Device
     hooks.py                  # HooksManager — lifecycle hooks
-    mixins.py                 # TelemetryMixin, TaskManagerMixin
+    mixins.py                 # TaskManagerMixin
     mqtt_connection.py        # MqttConnection — gmqtt client with auto-reconnect
     mqtt_nodes.py             # BaseNode, ServerNode, DeviceNode
     registry.py               # DeviceRegistry — registry of classes and instances
@@ -78,7 +78,6 @@ tests/
 | `DeviceRegistry` | `core/registry.py` | Stores device classes (`_classes`) and instances (`_instances`) |
 | `Envelope` | `core/envelope.py` | JSON wrapper for MQTT message: source, target, type, data, cind |
 | `BaseDriver` | `drivers/base.py` | Driver interface: `connect`, `disconnect`, `execute`, `read` |
-| `TelemetryMixin` | `core/mixins.py` | Periodic telemetry publishing on a schedule (`freq`) |
 | `TaskManagerMixin` | `core/mixins.py` | Creation, tracking, and cancellation of `asyncio.Task` |
 | `Config` | `config.py` | Configuration from JSON file and `Kamio_*` environment variables |
 | `HADiscovery` | `discovery.py` | Lazy-init: created only when `enable_ha_discovery()` is called |
@@ -123,7 +122,7 @@ app.start()
   └── mqtt_conn.connect()
   └── ServerNode.start() → subscribe("Kamio/v1/0/#", "Kamio/v1/all/#")
   └── DeviceNode.start() → subscribe("Kamio/v1/{id}/#", "Kamio/v1/all/#")
-                        → Device.on_start() → start_telemetry()
+                        → Device.on_start()
   └── RuleEngine.start() → interval rules → asyncio.Task
   └── CustomNodeManager.start_all()
   └── hooks.trigger('on_after_start')
@@ -139,7 +138,7 @@ Incoming MQTT message (_on_mqtt_message — called from MQTT thread)
 
 DeviceNode.dispatch → Envelope.parse → DeviceHandler(envelope)
   ├── DEVICE_STATE   → Device.handle_state()
-  │     └── validate → driver.execute (if present) → setattr
+  │     └── validate → driver.execute (if present) → _apply_state_changes (stored + retained publish)
   │         └── _on_state_changed(id, field, old, new)  [callback from DeviceHandler]
   │         └── _on_rules_trigger(id, changes)          [callback from DeviceHandler]
   ├── SERVER_COMMAND → Device.handle_command() → COMMAND_ACK
@@ -180,7 +179,7 @@ Topic format: `Kamio/v1/{id}/{type}`. `topics.parse()` parses only the current f
 
 ```python
 state(default, writable, min, max, choices)  # readable and controllable state
-telemetry(unit, freq)                        # periodically sent data (read-only)
+telemetry(unit)                              # explicitly published sensor readings
 config(default)                              # configuration parameters (always writable)
 event(description)                           # events (emit-only, not stored)
 ```
@@ -262,9 +261,10 @@ async def execute(command_name, params)              # execute a command
 async def read(field_name, params=None)              # read a value
 ```
 
-If a device has a `driver`, `handle_command` and `handle_state` first try to execute through it.
+If a device has a `driver`, commands and state writes are tried through it — but only after the app's policy layer (`denied_commands`, `dry_run`) has passed; `set_<field>` state writes count as commands for policy purposes. `handle_command` dispatch order is fixed: **policy → `set_<field>` → driver → `@command` method**. State fields may carry `driver_params={...}` metadata that is merged into the `driver.execute("set_<field>", params)` call (e.g. a GPIO `pin`).
 A driver is a pure transport: it owns a fixed set of transport commands (`COMMANDS`, `fnmatch` patterns) and does the framing, sending, reading and splitting of replies itself. What to send (`"PWR ON"`, a register address) is device semantics and lives in the device's `@command` methods, which call the driver's transport commands.
 `NotImplementedError` in `execute` — fallback to the device `@command` method (or, for `set_<field>`, the in-memory state update). Any other exception means the driver owns the command and it failed: `handle_command` re-raises it, `handle_state` skips the field.
+Every driver returns `DriverResult` — a `dict` subclass with `.ok` / `.value` / `.error` accessors.
 
 The contract is enforced by `BaseDriver` itself: every subclass `execute` is wrapped so that a command rejected by `supports_command()` raises `NotImplementedError` before the subclass body runs.
 
@@ -284,7 +284,7 @@ Missing addressing params in `read()` raise `NotImplementedError` too, so a bare
 
 - All I/O is `async/await`, no blocking calls in the event loop
 - MQTT callbacks run inside the gmqtt asyncio event loop; no additional thread safety is needed
-- Telemetry — separate `asyncio.Task` per group of fields with the same `freq`
+- Telemetry is explicitly published by the device. Optional polling runs in a tracked device task.
 - Interval rules — separate `asyncio.Task` in `RuleEngine`
 - Shutdown — `asyncio.wait_for(..., timeout=5.0)` for each stage
 - `TaskManagerMixin.cancel_all_tasks()` — safe cancellation of all device tasks
@@ -306,5 +306,5 @@ Missing addressing params in `read()` raise `NotImplementedError` too, so a bare
 - **PluginLoader** — circular dependency detection fixed: instance-level `_loading` set replaces the local `_visiting`, which was reset on recursive `load_plugin` calls.
 
 ### Test Coverage
-- 751 unit tests cover all public components: drivers (GPIO, Serial, Modbus, Telnet, UDP, Mock, HTTP), core (envelope, state, correlation, mqtt_nodes, handlers, hot_reload, mqtt_connection), plugin loader (edge cases, circular deps, missing deps, unload cleanup), lifecycle (start/stop/run), device (handle_state/command/config/event), custom nodes, rules engine, config gotchas, architecture coverage.
-- CI gate: `--cov-fail-under=90`, current coverage 94%.
+- 867 unit tests cover all public components: drivers (GPIO, Serial, Modbus, Telnet, UDP, Mock, HTTP), core (envelope, state, correlation, mqtt_nodes, handlers, hot_reload, mqtt_connection), plugin loader (edge cases, circular deps, missing deps, unload cleanup), lifecycle (start/stop/run), device (handle_state/command/config/event), custom nodes, rules engine, config gotchas, architecture coverage.
+- CI gate: `--cov-fail-under=90`, current coverage 96%.

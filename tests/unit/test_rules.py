@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from importlib import import_module
+from pathlib import Path
 
 import pytest
+from conftest import wait_until
 
 from kamio import Device, KamioApp, rule, state
 from kamio.core.rules import RuleEvent
@@ -24,7 +27,8 @@ class SmartLight(Device):
     @rule(fields=["power"])
     async def on_power_change(self, event: RuleEvent, app: KamioApp):
         """Device-level rule that reacts to power changes."""
-        self.brightness = 200 if event.data.get("power") else 100
+        changes = event.data.get(event.device_id) or {}
+        await self.brightness.set(200 if changes.get("power") else 100)
 
 
 class CounterDevice(Device):
@@ -51,8 +55,60 @@ async def test_app_rule_triggered_by_state_change():
 
     assert len(calls) == 1
     assert calls[0][0] == "t1"
-    assert calls[0][1]["temperature"] == 25.0
+    assert calls[0][1]["t1"]["temperature"] == 25.0
     assert calls[0][2] == "event"
+
+
+@pytest.mark.asyncio
+async def test_example_04_read_only_motion_update_turns_on_light(mock_mqtt, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples"))
+    example = import_module("04_rules_automation")
+    mock_mqtt.simulate_connect()
+    app = KamioApp(mqtt_broker=mock_mqtt)
+    example.setup_app_rules(app)
+    light = await app.add_device("living_room_light", example.SmartLight)
+    motion = await app.add_device("hallway_motion", example.MotionSensor)
+    calls = []
+
+    @app.rule(device=example.MotionSensor, fields=["motion"])
+    async def observe_motion(event, app):
+        calls.append(event.data)
+
+    await app.start()
+    try:
+        assert await motion.handle_state({"motion": True}) == {}
+        assert not light.power.get()
+
+        await motion.handle_command("trigger_motion", {})
+        assert await wait_until(lambda: light.power.get() and calls)
+        assert await wait_until(lambda: not motion._echo_cache)
+        await motion.motion.set(True)
+        await asyncio.sleep(0)
+        assert calls == [{"hallway_motion": {"motion": True}}]
+    finally:
+        await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_handle_state_triggers_rules_once_for_the_applied_batch(mock_mqtt):
+    mock_mqtt.simulate_connect()
+    app = KamioApp(mqtt_broker=mock_mqtt)
+    calls = []
+
+    @app.rule(device=Thermostat)
+    async def observe_state(event, app):
+        calls.append(event.data)
+
+    device = await app.add_device("t1", Thermostat)
+    await app.start()
+    try:
+        changes = {"temperature": 25.0, "target": 26.0}
+        assert await device.handle_state(changes) == changes
+        assert await device.handle_state(changes) == {}
+        assert await wait_until(lambda: not device._bg_tasks and not device._echo_cache)
+        assert calls == [{"t1": changes}]
+    finally:
+        await app.stop()
 
 
 @pytest.mark.asyncio
@@ -81,7 +137,7 @@ async def test_unfiltered_rule_triggers_on_any_state_change():
 
     device = await app.add_device("t1", Thermostat)
     await device.handle_state({"temperature": 21.0, "target": 23.0})
-    assert any(d.get("temperature") == 21.0 for d in calls)
+    assert any(d.get("t1", {}).get("temperature") == 21.0 for d in calls)
 
 
 @pytest.mark.asyncio
@@ -119,7 +175,7 @@ async def test_add_rule_explicitly():
     app.add_rule(handler, device=Sensor, fields=["motion"])
     device = await app.add_device("s1", Sensor)
     await device.handle_state({"motion": True})
-    assert called[0]["motion"] is True
+    assert called[0]["s1"]["motion"] is True
 
 
 @pytest.mark.asyncio
@@ -154,7 +210,7 @@ async def test_rule_for_base_class_uses_mro():
 
     device = await app.add_device("specific", Specific)
     await device.handle_state({"value": 42.0})
-    assert calls[0]["value"] == 42.0
+    assert calls[0]["specific"]["value"] == 42.0
 
 
 @pytest.mark.asyncio
@@ -172,7 +228,7 @@ async def test_rule_errors_do_not_stop_other_rules():
 
     device = await app.add_device("t1", Thermostat)
     await device.handle_state({"temperature": 30.0})
-    assert ok[0]["temperature"] == 30.0
+    assert ok[0]["t1"]["temperature"] == 30.0
 
 
 # ---------------------------------------------------------------------------
@@ -201,18 +257,18 @@ async def test_device_level_rule_executes_on_state_change():
     app = KamioApp()
 
     device = await app.add_device("light1", SmartLight)
-    assert device.brightness == 100
-    assert device.power is False
+    assert device.brightness.get() == 100
+    assert device.power.get() is False
 
     # Change power - should trigger device-level rule
     await device.handle_state({"power": True})
 
     # Rule should have changed brightness
-    assert device.brightness == 200
+    assert device.brightness.get() == 200
 
     # Change power back
     await device.handle_state({"power": False})
-    assert device.brightness == 100
+    assert device.brightness.get() == 100
 
 
 @pytest.mark.asyncio
@@ -238,13 +294,13 @@ async def test_device_level_rule_ignores_other_fields():
     app = KamioApp()
 
     device = await app.add_device("light1", SmartLight)
-    assert device.brightness == 100
+    assert device.brightness.get() == 100
 
     # Change brightness (not monitored by the rule)
     await device.handle_state({"brightness": 150})
 
     # Rule should NOT have changed brightness back to 100
-    assert device.brightness == 150
+    assert device.brightness.get() == 150
 
 
 @pytest.mark.asyncio
@@ -263,10 +319,10 @@ async def test_device_level_rule_with_app_level_rule_coexist():
     await device.handle_state({"power": True})
 
     # Device-level rule changed brightness
-    assert device.brightness == 200
+    assert device.brightness.get() == 200
     # App-level rule was called
     assert len(app_level_calls) == 1
-    assert app_level_calls[0]["power"] is True
+    assert app_level_calls[0]["light1"]["power"] is True
 
 
 @pytest.mark.asyncio
@@ -316,8 +372,11 @@ async def test_device_level_rule_accesses_self_correctly():
         async def on_value_change(self, event: RuleEvent, app: KamioApp):
             # Store reference to self to verify it's the device instance
             self.last_self = self
+            changes = event.data.get(event.device_id) or {}
+            if changes.get("value", 0) % 2 == 0:
+                return
             # Verify we can access other device state
-            self.value = event.data.get("value", 0) * 2
+            await self.value.set(changes.get("value", 0) * 2)
 
     app = KamioApp()
     device = await app.add_device("self1", SelfAccessDevice)
@@ -325,7 +384,7 @@ async def test_device_level_rule_accesses_self_correctly():
     await device.handle_state({"value": 5})
 
     # Rule should have doubled the value
-    assert device.value == 10
+    assert device.value.get() == 10
     # self should be the device instance
     assert device.last_self is device
 

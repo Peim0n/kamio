@@ -16,6 +16,8 @@ class IntrospectionMixin:
 
     def get_manifest(self: Any) -> Dict[str, Any]:
         """Return the full system state as a JSON-serializable dict."""
+        from kamio import __version__
+
         devices: List[Dict[str, Any]] = []
         for device_id, dev in self.registry.instances.items():
             devices.append(
@@ -34,6 +36,8 @@ class IntrospectionMixin:
                 "name": rule.func.__name__,
                 "device_type": rule.device_type,
                 "fields": rule.fields,
+                "watch": rule.watch,
+                "has_condition": rule.condition is not None,
                 "interval": rule.interval,
                 "enabled": rule.enabled,
                 "run_on_start": rule.run_on_start,
@@ -44,7 +48,7 @@ class IntrospectionMixin:
                 entry["dsl"] = dsl
             rules.append(entry)
         return {
-            "kamio_version": __import__("kamio").__version__,
+            "kamio_version": __version__,
             "running": self._is_running,
             "devices": devices,
             "rules": rules,
@@ -57,9 +61,9 @@ class IntrospectionMixin:
                 for n in self.custom_nodes.list_nodes()
             ],
             "policies": {
-                "allowed_drivers": self._allowed_drivers,
-                "denied_commands": self._denied_commands,
-                "max_devices": self._max_devices or None,
+                "allowed_drivers": self.allowed_drivers,
+                "denied_commands": self.denied_commands,
+                "max_devices": self.max_devices or None,
                 "dry_run": self.dry_run,
             },
         }
@@ -88,22 +92,12 @@ class IntrospectionMixin:
         from JSON and are reported as skipped. Never raises for a single
         bad entry — errors are collected into the report.
         """
-        from kamio.data_fields import config as cfg_field
-        from kamio.data_fields import event as evt_field
-        from kamio.data_fields import state as st_field
-        from kamio.data_fields import telemetry as tl_field
-        from kamio.dsl import make_device_class, when
+        from kamio.dsl import make_device_class, make_field, when
 
         report: Dict[str, Any] = {
             "devices": {"created": [], "updated": [], "skipped": []},
             "rules": {"created": [], "skipped": []},
             "errors": [],
-        }
-        _factories = {
-            "state": st_field,
-            "telemetry": tl_field,
-            "config": cfg_field,
-            "event": evt_field,
         }
         for dspec in manifest.get("devices", []):
             did = dspec.get("id")
@@ -112,21 +106,12 @@ class IntrospectionMixin:
                     raise ValueError(f"invalid device id {did!r}")
                 existing = self.registry.get_instance(did)
                 if existing is None:
-                    fields_spec = {}
-                    for fname, fspec in dspec.get("schema", {}).get("fields", {}).items():
-                        factory = _factories.get(fspec.get("kind"))
-                        if factory is None:
-                            continue
-                        fields_spec[fname] = factory(
-                            default=fspec.get("default"),
-                            description=fspec.get("description") or "",
-                            **{
-                                k: v
-                                for k, v in fspec.items()
-                                if k in ("writable", "unit", "min_value", "max_value", "choices")
-                                and v is not None
-                            },
-                        )
+                    fields_spec = {
+                        fname: make_field(fspec)
+                        for fname, fspec in dspec.get("schema", {})
+                        .get("fields", {})
+                        .items()
+                    }
                     cls = make_device_class(dspec.get("type", "device"), fields_spec)
                     await self.add_device(did, cls)
                     report["devices"]["created"].append(did)
@@ -135,7 +120,7 @@ class IntrospectionMixin:
                     report["devices"]["updated"].append(did)
                 if existing is not None:
                     if dspec.get("state"):
-                        await existing.handle_state(dspec["state"])
+                        await self.set_state(did, dspec["state"])
                     if dspec.get("config"):
                         await existing.handle_config(dspec["config"])
             except Exception as e:

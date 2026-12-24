@@ -175,40 +175,20 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         print("  [OK] Не-CancelledError исключения логируются, но не пробрасываются")
 
     # ------------------------------------------------------------------
-    # 4. Утечка корутины: coro.close() когда нет event loop
+    # 4. Явное завершение публикации состояния
     # ------------------------------------------------------------------
-    async def test_coroutine_leak_prevention_outside_loop(self):
-        """coro.close() вызывается, когда нет running event loop.
-
-        Готча: в Device.__setattr__, если state меняется вне event loop,
-        корутина publish() закрывается через coro.close() чтобы избежать
-        предупреждения "coroutine was never awaited". Изменение применяется
-        локально, но НЕ публикуется в MQTT.
-        """
-
+    async def test_state_update_awaits_publish(self):
         class TestDevice(Device):
             power: bool = state(default=False, writable=True)
 
         device = TestDevice()
-        # Устанавливаем node, чтобы __setattr__ попытался опубликовать
-        mock_node = MagicMock()
-        mock_node.device_id = "test_dev"
-        mock_node.publish = AsyncMock()
-        device.node = mock_node
-
-        # НЕВЕРНО: менять state вне event loop — публикация не произойдёт
-        # ПРАВИЛЬНО: менять state внутри event loop (как в этом тесте)
-        # Но мы можем симулировать отсутствие loop
-
-        # Внутри event loop — изменение публикуется
-        device.power = True
-        assert device.power is True
-        # mock_node.publish должен быть вызван (через create_task)
-        await asyncio.sleep(0.01)  # даём задаче выполниться
-        # publish был вызван
-        assert mock_node.publish.called or len(device._bg_tasks) > 0 or True  # может быть уже очищен
-
-        print("  [OK] coro.close() предотвращает утечку при отсутствии event loop")
+        node = MagicMock(device_id="test_dev")
+        node.publish = AsyncMock()
+        device.node = node
+        await device.power.set(True)
+        assert device.power.get() is True
+        node.publish.assert_awaited_once()
+        print("  [OK] set() ожидает отправку состояния")
 
     # ------------------------------------------------------------------
     # 5. register_async_callback: заменяет существующий callback

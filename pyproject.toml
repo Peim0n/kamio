@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kamio"
-version = "1.0.1b2"
+version = "1.2.0b"
 description = "Declarative asynchronous IoT framework for Python with MQTT support"
 readme = "README.md"
 license = "Apache-2.0"
@@ -41,6 +41,9 @@ all-drivers = ["gpiod>=1.6.0", "pyserial>=3.5", "aiohttp>=3.8.0"]
 # Hot-reload (optional OS-level file watching)
 hot-reload = ["watchdog>=3.0"]
 
+# Embedded MQTT broker for tests/demos (kamio.testing.embedded_broker)
+broker = ["amqtt>=0.10"]
+
 # Development
 dev = [
     "black>=23.0",
@@ -55,6 +58,8 @@ test = [
     "pytest-asyncio>=0.21",
     "pytest-cov>=4.1",
     "pytest-mock>=3.11",
+    "pytest-timeout>=2.2",
+    "amqtt>=0.10",
 ]
 
 # Full bundle
@@ -63,6 +68,7 @@ full = [
     "pyserial>=3.5",
     "aiohttp>=3.8.0",
     "watchdog>=3.0",
+    "amqtt>=0.10",
     "black>=23.0",
     "isort>=5.12",
     "mypy>=1.0",
@@ -71,6 +77,7 @@ full = [
     "pytest-asyncio>=0.21",
     "pytest-cov>=4.1",
     "pytest-mock>=3.11",
+    "pytest-timeout>=2.2",
 ]
 
 [project.urls]
@@ -110,6 +117,9 @@ ignore_missing_imports = true
 # pytest
 [tool.pytest.ini_options]
 testpaths = ["tests/unit", "tests/stress"]
+# Hard per-test ceiling — a regression that turns a loop into an infinite
+# wait must fail loudly instead of hanging the suite (requires pytest-timeout).
+timeout = 120
 asyncio_mode = "auto"
 python_files = ["test_*.py"]
 python_classes = ["Test*"]

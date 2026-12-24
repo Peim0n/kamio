@@ -98,7 +98,6 @@ class IndustrialController(Device):
     temperature: float = telemetry(
         default=0.0,
         unit="°C",
-        freq="5s",
         min=-20.0,
         max=150.0,
         description="Температура (HR 0-1, 2 регистра, float32)",
@@ -107,7 +106,6 @@ class IndustrialController(Device):
     humidity: float = telemetry(
         default=0.0,
         unit="%",
-        freq="5s",
         min=0.0,
         max=100.0,
         description="Влажность (HR 2-3, 2 регистра, float32)",
@@ -115,7 +113,6 @@ class IndustrialController(Device):
 
     pump_status: bool = telemetry(
         default=False,
-        freq="5s",
         description="Статус насоса (coil 1)",
     )
 
@@ -128,35 +125,26 @@ class IndustrialController(Device):
     }
 
     # ------------------------------------------------------------------
-    # Переопределение handle_telemetry_update для чтения из Modbus
+    # Явный опрос Modbus-регистров
     # ------------------------------------------------------------------
 
-    async def handle_telemetry_update(self, field_names: list[str]) -> Optional[dict[str, Any]]:
-        """Кастомный сбор телеметрии из Modbus-регистров.
+    async def on_start(self, node):
+        await super().on_start(node)
+        self.create_task(self.poll, name="modbus-poll", restart=True)
 
-        По умолчанию handle_telemetry_update читает значения через
-        read_telemetry_value(), который вызывает driver.read().
-        Однако для float-значений, занимающих 2 регистра, нужен
-        дополнительный декодинг (big-endian 32-bit float).
+    async def poll(self):
+        while True:
+            await self.publish_telemetry(await self.read_registers())
+            await asyncio.sleep(5)
 
-        Здесь мы:
-        1. Группируем чтение holding registers для эффективности
-        2. Декодируем float32 из пары регистров
-        3. Читаем coils отдельно
-        """
+    async def read_registers(self) -> dict[str, Any]:
+        """Читает регистры, декодирует float32 и возвращает снимок."""
         if not self.driver:
-            return None
+            return {}
 
         data: dict[str, Any] = {}
 
-        for name in field_names:
-            reg_info = self.MODBUS_MAP.get(name)
-            if reg_info is None:
-                # Если поля нет в карте — пробуем стандартный read
-                val = await self.read_telemetry_value(name)
-                if val is not None:
-                    data[name] = val
-                continue
+        for name, reg_info in self.MODBUS_MAP.items():
 
             try:
                 # Чтение через driver.read()
@@ -173,11 +161,9 @@ class IndustrialController(Device):
                 if name == "temperature" and isinstance(raw, list) and len(raw) >= 2:
                     # float32 из двух holding registers (big-endian)
                     data[name] = self._decode_float32(raw[0], raw[1])
-                    self.temperature = data[name]
 
                 elif name == "humidity" and isinstance(raw, list) and len(raw) >= 2:
                     data[name] = self._decode_float32(raw[0], raw[1])
-                    self.humidity = data[name]
 
                 elif name == "pump_status":
                     # coil возвращает bool или list[bool]
@@ -185,12 +171,11 @@ class IndustrialController(Device):
                         data[name] = raw
                     elif isinstance(raw, list) and raw:
                         data[name] = raw[0]
-                    self.pump_status = data[name] if name in data else self.pump_status
 
             except Exception as e:
                 logger.error(f"Ошибка чтения Modbus для '{name}': {e}")
 
-        return data if data else None
+        return data
 
     @staticmethod
     def _decode_float32(reg_high: int, reg_low: int) -> float:
@@ -262,11 +247,8 @@ class IndustrialController(Device):
             "value": bool(value),
         })
 
-        # Обновляем локальное состояние
-        # Используем object.__setattr__ чтобы избежать повторной публикации,
-        # т.к. handle_state уже опубликует изменение.
-        # Но в данном случае мы хотим публикацию, поэтому просто присваиваем:
-        self.pump_on = bool(value)
+        # Публикуем состояние после записи в Modbus.
+        await self.pump_on.set(bool(value))
         logger.info(f"Pump set to {value}: {result}")
         return result
 
@@ -286,7 +268,7 @@ class IndustrialController(Device):
             "address": 4,
             "value": int(value),
         })
-        self.setpoint = int(value)
+        await self.setpoint.set(int(value))
         logger.info(f"Setpoint written: {result}")
         return result
 
@@ -320,16 +302,18 @@ class IndustrialController(Device):
 # Подписчики на события для логирования
 # =====================================================================
 
-async def on_state_changed(data: Dict[str, Any]) -> None:
-    """Логирование изменений состояния."""
+async def on_state_changed(env: Dict[str, Any]) -> None:
+    """Логирование изменений состояния (payload в env["data"])."""
+    data = env["data"]
     logger.info(
         f"[state] {data['device_id']}.{data['field']}: "
         f"{data['old_value']} -> {data['new_value']}"
     )
 
 
-async def on_command_executed(data: Dict[str, Any]) -> None:
-    """Логирование выполнения команд."""
+async def on_command_executed(env: Dict[str, Any]) -> None:
+    """Логирование выполнения команд (payload в env["data"])."""
+    data = env["data"]
     logger.info(
         f"[command] {data['device_id']}.{data['command']}("
         f"params={data['params']}) -> {data['result']}"
@@ -447,7 +431,7 @@ async def main():
         logger.error(f"Ошибка прямого чтения: {e}")
 
     # --- Ожидание автоматической телеметрии ---
-    logger.info("=== Ожидание автоматической телеметрии (5s freq) ===")
+    logger.info("=== Ожидание первой публикации задачи опроса ===")
     logger.info("Telemetry будет публиковаться каждые 5 секунд...")
     await asyncio.sleep(12)
 

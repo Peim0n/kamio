@@ -289,11 +289,18 @@ class TestHotReloadManagerPublic:
         f.write_text("x")
         app.hot_reload.watch_file(str(f), lambda p: None)
         app.hot_reload.enable()
-        task = app.hot_reload._task
-        assert task is not None
-        await app.hot_reload.disable()
-        assert app.hot_reload._task is None
-        assert task.cancelled() or task.done()
+        mgr = app.hot_reload
+        if mgr._observer is not None:
+            # watchdog backend: the observer thread is stopped on disable.
+            await mgr.disable()
+            assert mgr._observer is None
+        else:
+            # polling backend: the poll task is cancelled on disable.
+            task = mgr._task
+            assert task is not None
+            await mgr.disable()
+            assert mgr._task is None
+            assert task.cancelled() or task.done()
 
     @pytest.mark.asyncio
     async def test_disable_awaits_handler_tasks(self, mock_mqtt, tmp_path):
@@ -521,8 +528,8 @@ class TestInvokeHandler:
 
         await mgr._invoke_handler(bad_handler, "/bad.py")
         assert len(errors) == 1
-        assert errors[0]["file_path"] == "/bad.py"
-        assert "boom" in errors[0]["error"]
+        assert errors[0]["data"]["file_path"] == "/bad.py"
+        assert "boom" in errors[0]["data"]["error"]
 
     @pytest.mark.asyncio
     async def test_invoke_async_handler_error(self, mock_mqtt):
@@ -537,7 +544,7 @@ class TestInvokeHandler:
 
         await mgr._invoke_handler(bad_async, "/bad_async.py")
         assert len(errors) == 1
-        assert errors[0]["file_path"] == "/bad_async.py"
+        assert errors[0]["data"]["file_path"] == "/bad_async.py"
 
 
 # ---------------------------------------------------------------------------
@@ -581,7 +588,7 @@ class TestHandlerFactories:
 
         await handler(str(cfg))
         assert len(events) == 1
-        assert events[0]["config"] == {"key": "val"}
+        assert events[0]["data"]["config"] == {"key": "val"}
 
 
 # ---------------------------------------------------------------------------
@@ -630,7 +637,7 @@ class TestReloadRules:
         result = await reload_rules_from_file(str(mod_file), app)
         assert result is True
         assert len(events) == 1
-        assert events[0]["replaced"] == 1
+        assert events[0]["data"]["replaced"] == 1
         # The rule function should have been replaced.
         assert app.rules.rules[0].func is not old_func
         assert app.rules.rules[0].func.__name__ == "my_rule"
@@ -644,13 +651,15 @@ class TestReloadRules:
         assert result is True
 
     @pytest.mark.asyncio
-    async def test_reload_rules_no_matching_name(self, mock_mqtt, tmp_path):
+    async def test_reload_rules_adds_new_rules(self, mock_mqtt, tmp_path):
+        """A rule function that did not exist before is registered on reload."""
         app = KamioApp(mqtt_broker=mock_mqtt, client_id="test")
 
         @app.rule(fields=["power"])
         async def existing_rule(event, app):
             pass
 
+        existing = app.rules.rules[0]
         mod_file = tmp_path / "new_rules.py"
         mod_file.write_text(_rules_file_content("different_rule"))
 
@@ -659,9 +668,50 @@ class TestReloadRules:
 
         result = await reload_rules_from_file(str(mod_file), app)
         assert result is True
-        assert events[0]["replaced"] == 0
-        # Original rule unchanged.
+        assert events[0]["data"]["replaced"] == 0
+        assert events[0]["data"]["added"] == 1
+        # Original rule unchanged; the new rule was added alongside it.
+        assert len(app.rules.rules) == 2
+        assert app.rules.rules[0] is existing
+        assert app.rules.rules[1].func.__name__ == "different_rule"
+
+    @pytest.mark.asyncio
+    async def test_reload_rules_does_not_duplicate_app_rule_decorator(
+        self, mock_mqtt, tmp_path, monkeypatch
+    ):
+        """A file using @app.rule re-registers itself during exec; reload must
+        not leave the old and new versions both active."""
+        import sys
+        import types
+
+        app = KamioApp(mqtt_broker=mock_mqtt, client_id="test")
+
+        @app.rule(fields=["power"])
+        async def my_rule(event, app):
+            pass
+
+        old_func = app.rules.rules[0].func
+
+        # The reloaded file reaches the app through a fake module, the same
+        # way a real rules package would (``from myapp import app``).
+        app_mod = types.ModuleType("_kamio_test_app_mod")
+        app_mod.app = app
+        monkeypatch.setitem(sys.modules, "_kamio_test_app_mod", app_mod)
+
+        mod_file = tmp_path / "decorated_rules.py"
+        mod_file.write_text(
+            "from _kamio_test_app_mod import app\n"
+            "@app.rule(fields=[\"power\"], description=\"v2\")\n"
+            "async def my_rule(event, app):\n"
+            "    pass\n"
+        )
+
+        result = await reload_rules_from_file(str(mod_file), app)
+        assert result is True
         assert len(app.rules.rules) == 1
+        assert app.rules.rules[0].func is not old_func
+        assert app.rules.rules[0].func.__name__ == "my_rule"
+        assert app.rules.rules[0].description == "v2"
 
     @pytest.mark.asyncio
     async def test_reload_rules_error_rollback(self, mock_mqtt, tmp_path):
@@ -731,7 +781,7 @@ class TestReloadDevices:
         result = await reload_devices_from_file(str(mod_file), app)
         assert result is True
         assert len(events) == 1
-        assert events[0]["updated_classes"] == 1
+        assert events[0]["data"]["updated_classes"] == 1
         assert app.registry.get_class("reloadeddevice") is not None
 
     @pytest.mark.asyncio
@@ -745,7 +795,7 @@ class TestReloadDevices:
 
         result = await reload_devices_from_file(str(mod_file), app)
         assert result is True
-        assert events[0]["updated_classes"] == 0
+        assert events[0]["data"]["updated_classes"] == 0
 
     @pytest.mark.asyncio
     async def test_reload_devices_error(self, mock_mqtt, tmp_path):
@@ -759,7 +809,7 @@ class TestReloadDevices:
         result = await reload_devices_from_file(str(mod_file), app)
         assert result is False
         assert len(errors) == 1
-        assert errors[0]["file_path"] == str(mod_file)
+        assert errors[0]["data"]["file_path"] == str(mod_file)
 
     @pytest.mark.asyncio
     async def test_reload_devices_rolls_back_on_register_error(self, mock_mqtt, tmp_path):
@@ -815,7 +865,7 @@ class TestReloadConfig:
         result = await reload_config_from_file(str(cfg), app)
         assert result is True
         assert len(events) == 1
-        assert events[0]["config"] == {"foo": "bar", "num": 42}
+        assert events[0]["data"]["config"] == {"foo": "bar", "num": 42}
 
     @pytest.mark.asyncio
     async def test_reload_config_yaml(self, mock_mqtt, tmp_path):
@@ -831,7 +881,7 @@ class TestReloadConfig:
 
         result = await reload_config_from_file(str(cfg), app)
         assert result is True
-        assert events[0]["config"] == {"foo": "bar", "list": [1, 2]}
+        assert events[0]["data"]["config"] == {"foo": "bar", "list": [1, 2]}
 
     @pytest.mark.asyncio
     async def test_reload_config_error(self, mock_mqtt, tmp_path):
@@ -861,8 +911,8 @@ class TestPublishReloadError:
 
         await _publish_reload_error(app, "/some/path.py", ValueError("test error"))
         assert len(errors) == 1
-        assert errors[0]["file_path"] == "/some/path.py"
-        assert errors[0]["error"] == "test error"
+        assert errors[0]["data"]["file_path"] == "/some/path.py"
+        assert errors[0]["data"]["error"] == "test error"
 
 
 # ---------------------------------------------------------------------------
@@ -1053,7 +1103,7 @@ class TestIntegration:
             assert await wait_until(lambda: len(events) >= 1, timeout=5.0)
         finally:
             await mgr.disable()
-        assert events[-1]["config"] == {"v": 2}
+        assert events[-1]["data"]["config"] == {"v": 2}
 
 
 # ---------------------------------------------------------------------------
