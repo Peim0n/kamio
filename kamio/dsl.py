@@ -13,7 +13,7 @@ no metaclass magic beyond what Device already does.
 from __future__ import annotations
 
 import operator as _op
-from typing import Any, Callable, Dict, Optional, Type
+from typing import Any, Callable, Dict, Type
 
 from kamio.data_fields import Field, config, event, state, telemetry
 from kamio.device import Device

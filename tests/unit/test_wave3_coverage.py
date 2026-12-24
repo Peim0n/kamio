@@ -134,8 +134,10 @@ class TestRuleDeviceClassMatching:
     async def test_run_disabled_and_param_counts(self, mock_mqtt):
         app = KamioApp(mqtt_broker=mock_mqtt, client_id="cov")
         called = []
+
         async def fn0():
             called.append("zero")
+
         async def fn1(e):
             called.append("one")
 
@@ -246,7 +248,9 @@ class TestRuleEngineBranches:
         eng._rebuild_index()
         assert watch_rule in eng._watch_rules
         assert len(eng._event_rules_by_type) == 0 or all(
-            r not in eng._interval_rules for rules in eng._event_rules_by_type.values() for r in rules
+            r not in eng._interval_rules
+            for rules in eng._event_rules_by_type.values()
+            for r in rules
         )
 
     @pytest.mark.asyncio
@@ -596,9 +600,7 @@ class TestMqttMixin:
 
         with caplog.at_level(logging.ERROR):
             app._run_coro_threadsafe(boom())
-            ok = await wait_until(
-                lambda: any("bg fail" in r.message for r in caplog.records)
-            )
+            ok = await wait_until(lambda: any("bg fail" in r.message for r in caplog.records))
         assert ok
 
     def test_install_on_client_without_prev(self, mock_mqtt):
@@ -738,9 +740,7 @@ class TestMqttMixin:
         def boom_handler(*a, **k):
             raise RuntimeError("handler boom")
 
-        chained = app._chain_mqtt_callback(
-            "on_message", boom_handler, lambda *a: seen.append(a)
-        )
+        chained = app._chain_mqtt_callback("on_message", boom_handler, lambda *a: seen.append(a))
         with caplog.at_level(logging.ERROR):
             chained(app.mqtt_client, "t/7", b"d")
         assert any("callback failed" in r.message for r in caplog.records)
@@ -768,9 +768,7 @@ class TestMqttMixin:
         with caplog.at_level(logging.ERROR):
             app._schedule_when_running(boom())
             assert app._bg_tasks is not None
-            ok = await wait_until(
-                lambda: any("sched fail" in r.message for r in caplog.records)
-            )
+            ok = await wait_until(lambda: any("sched fail" in r.message for r in caplog.records))
         assert ok
 
     def test_on_connect_announces_ha_devices(self, mock_mqtt):
@@ -830,9 +828,7 @@ class TestDevicesMixin:
     @pytest.mark.asyncio
     async def test_set_state_remote_device(self, mock_mqtt):
         app = KamioApp(mqtt_broker=mock_mqtt, client_id="cov")
-        app.server_node = SimpleNamespace(
-            set_state=AsyncMock(return_value={"ack": 1})
-        )
+        app.server_node = SimpleNamespace(set_state=AsyncMock(return_value={"ack": 1}))
         assert await app.set_state("ghost", {"power": True}) == {"ack": 1}
         app.server_node.set_state.assert_awaited_once_with("ghost", {"power": True})
 
@@ -1047,7 +1043,9 @@ class TestPluginLoader:
         assert any("weirdtype" in r.message or "dtype" in r.message for r in caplog.records)
 
     @pytest.mark.asyncio
-    async def test_directory_scan_spec_none_and_no_plugin(self, mock_mqtt, caplog, tmp_path, monkeypatch):
+    async def test_directory_scan_spec_none_and_no_plugin(
+        self, mock_mqtt, caplog, tmp_path, monkeypatch
+    ):
         app = KamioApp(mqtt_broker=mock_mqtt, client_id="cov")
         loader = PluginLoader(app)
         (tmp_path / "plain.py").write_text("x = 1\n")
@@ -1412,7 +1410,10 @@ class TestMqttNodes:
         node._loop.create_task = MagicMock(side_effect=RuntimeError("loop closed"))
         with caplog.at_level(logging.DEBUG, logger="Kamio.nodes"):
             node.dispatch_envelope("t", "dt", Envelope.telemetry("s", {}))
-        assert any("dispatch" in r.message.lower() or "could not" in r.message.lower() for r in caplog.records)
+        assert any(
+            "dispatch" in r.message.lower() or "could not" in r.message.lower()
+            for r in caplog.records
+        )
 
     def test_build_topic_fallback_for_unmapped_type(self):
         node = BaseNode("n1", MagicMock())
@@ -1422,9 +1423,7 @@ class TestMqttNodes:
 
     @pytest.mark.asyncio
     async def test_publish_generic_error_logged(self, caplog):
-        client = SimpleNamespace(
-            publish=MagicMock(side_effect=ValueError("weird publish"))
-        )
+        client = SimpleNamespace(publish=MagicMock(side_effect=ValueError("weird publish")))
         node = BaseNode("n1", client)
         with caplog.at_level(logging.ERROR):
             await node.publish_raw("t/1", b"{}")
@@ -1576,9 +1575,7 @@ class TestHotReload:
         mod.Local = Local
         results = hot_reload._module_rule_funcs(mod, inspect.getfile(Local))
         assert any(
-            getattr(f, "__name__", "") == "method_rule"
-            for funcs in results.values()
-            for f in funcs
+            getattr(f, "__name__", "") == "method_rule" for funcs in results.values() for f in funcs
         )
 
     def test_load_config_file_yaml_missing(self, mock_mqtt, tmp_path, monkeypatch):
@@ -1868,10 +1865,6 @@ class TestApplyManifestUpdate:
     async def test_existing_device_marked_updated(self, mock_mqtt):
         app = KamioApp(mqtt_broker=mock_mqtt, client_id="cov")
         await app.add_device("d1", CovDevice)
-        manifest = {
-            "devices": [
-                {"id": "d1", "type": "covdevice", "schema": {"fields": {}}}
-            ]
-        }
+        manifest = {"devices": [{"id": "d1", "type": "covdevice", "schema": {"fields": {}}}]}
         report = await app.apply_manifest(manifest)
         assert "d1" in report["devices"]["updated"]

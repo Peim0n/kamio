@@ -79,8 +79,7 @@ class DeviceRegistryMixin:
                     )
                 except Exception as e:
                     logger.error(
-                        f"Failed to register rule '{rule_name}' on "
-                        f"{device_class.__name__}: {e}"
+                        f"Failed to register rule '{rule_name}' on " f"{device_class.__name__}: {e}"
                     )
 
         logger.info(f"Registered device: {device_class.__name__}")
@@ -113,9 +112,7 @@ class DeviceRegistryMixin:
         # overridden at all, extra kwargs are meaningless and always warned.
         field_names = set(cls.Kamio_FIELDS)
         driver_keys = {"driver", "keepalive_interval"}
-        ctor_kwargs = {
-            k: v for k, v in kwargs.items() if k in driver_keys or k in field_names
-        }
+        ctor_kwargs = {k: v for k, v in kwargs.items() if k in driver_keys or k in field_names}
         device_instance = cls(**ctor_kwargs)
         device_instance.app = self
 
@@ -143,8 +140,7 @@ class DeviceRegistryMixin:
                     )
                 }
                 accepts_var_kw = any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD
-                    for p in on_init_sig.parameters.values()
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in on_init_sig.parameters.values()
                 )
             init_kwargs = dict(extra_kwargs)
             if not accepts_var_kw:

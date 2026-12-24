@@ -190,11 +190,7 @@ class BaseNode:
             return
         # Only envelope topics carry JSON; plain-text payloads such as
         # retained availability markers are not envelopes.
-        env = (
-            Envelope.from_json(payload)
-            if msg_type in topics.ENVELOPE_MSG_TYPES
-            else None
-        )
+        env = Envelope.from_json(payload) if msg_type in topics.ENVELOPE_MSG_TYPES else None
         self.dispatch_envelope(topic, msg_type, env)
 
     def dispatch_envelope(

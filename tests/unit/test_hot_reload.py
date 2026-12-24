@@ -701,7 +701,7 @@ class TestReloadRules:
         mod_file = tmp_path / "decorated_rules.py"
         mod_file.write_text(
             "from _kamio_test_app_mod import app\n"
-            "@app.rule(fields=[\"power\"], description=\"v2\")\n"
+            '@app.rule(fields=["power"], description="v2")\n'
             "async def my_rule(event, app):\n"
             "    pass\n"
         )

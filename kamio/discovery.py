@@ -118,9 +118,7 @@ class HADiscovery:
         # Mark the device available — retained so HA sees the device online
         # even when it restarted before this announcement.
         try:
-            await device.node.publish_raw(
-                availability_topic, b"online", qos=0, retain=True
-            )
+            await device.node.publish_raw(availability_topic, b"online", qos=0, retain=True)
         except Exception as e:
             logger.warning(f"Failed to publish availability for {device_id}: {e}")
 

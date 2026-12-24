@@ -314,7 +314,12 @@ class CustomNodeManager:
         # thread-safe — marshal onto the loop when called off it.
         start_task = self._start_tasks.pop(name, None)
         if start_task is not None and not start_task.done():
-            if usable_loop and loop.is_running() and not self._on_loop_thread(loop):
+            if (
+                usable_loop
+                and loop is not None
+                and loop.is_running()
+                and not self._on_loop_thread(loop)
+            ):
                 loop.call_soon_threadsafe(start_task.cancel)
             else:
                 start_task.cancel()
@@ -325,7 +330,7 @@ class CustomNodeManager:
         # async, so schedule it on the app's event loop if one is available;
         # fall back to a synchronous best-effort unsubscribe otherwise.
         if node.is_running:
-            if usable_loop:
+            if usable_loop and loop is not None:
 
                 async def _stop_and_teardown() -> None:
                     try:

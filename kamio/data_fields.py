@@ -155,8 +155,15 @@ def _warn_suspicious_kwargs(helper: str, known: FrozenSet[str], metadata: dict) 
 # Parameters accepted by at least one field helper — the typo candidates.
 _KNOWN_FIELD_KWARGS: FrozenSet[str] = frozenset(
     {
-        "default", "writable", "description", "min", "max", "choices",
-        "required", "unit", "freq",
+        "default",
+        "writable",
+        "description",
+        "min",
+        "max",
+        "choices",
+        "required",
+        "unit",
+        "freq",
     }
 )
 
@@ -261,7 +268,7 @@ def telemetry(
     max: Optional[float] = None,
     required: bool = False,
     **metadata: Any,
-) -> Any:
+) -> Field:
     """
     Declare a read-only telemetry field on a :class:`Device`.
 
@@ -309,7 +316,7 @@ def state(
     choices: Optional[Iterable[Any]] = None,
     required: bool = False,
     **metadata: Any,
-) -> Any:
+) -> Field:
     """
     Declare a state field on a :class:`Device`.
 
@@ -347,7 +354,7 @@ def state(
     )
 
 
-def event(description: str = "", **metadata: Any) -> Any:
+def event(description: str = "", **metadata: Any) -> Field:
     """
     Declare an event field on a :class:`Device`.
 
@@ -367,7 +374,7 @@ def event(description: str = "", **metadata: Any) -> Any:
     return Field(kind="event", description=description, metadata=metadata)
 
 
-def config(default: Any = None, *, description: str = "", **metadata: Any) -> Any:
+def config(default: Any = None, *, description: str = "", **metadata: Any) -> Field:
     """
     Declare a configuration field on a :class:`Device`.
 
@@ -388,6 +395,9 @@ def config(default: Any = None, *, description: str = "", **metadata: Any) -> An
     """
     _warn_suspicious_kwargs("config", _KNOWN_FIELD_KWARGS, metadata)
     return Field(
-        kind="config", default=default, writable=True,
-        description=description, metadata=metadata,
+        kind="config",
+        default=default,
+        writable=True,
+        description=description,
+        metadata=metadata,
     )

@@ -9,7 +9,7 @@ import logging
 import os
 import sys
 from fnmatch import fnmatch
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, cast
 
 if TYPE_CHECKING:
     from kamio.app import KamioApp
@@ -116,7 +116,7 @@ class HotReloadManager:
         self._entries: List[_WatchEntry] = []
         self._task: Optional[asyncio.Task] = None
         self._enabled = False
-        self._pending: Dict[str, asyncio.TimerHandle] = {}
+        self._pending: Dict[Tuple[str, Callable[..., Any]], asyncio.TimerHandle] = {}
         self._observer: Optional[Any] = None
         self._observer_handler: Optional[Any] = None
         self._watched_dirs: set = set()
@@ -460,9 +460,7 @@ async def reload_rules_from_file(file_path: str, app: "KamioApp") -> bool:
                 logger.info(f"[hot-reload] Removed stale rule: {name}")
 
         added = sum(
-            1
-            for r in app.rules.rules
-            if r not in old_rules and _func_code_file(r.func) == abs_path
+            1 for r in app.rules.rules if r not in old_rules and _func_code_file(r.func) == abs_path
         )
         await app.event_bus.publish(
             "hot_reload_rules",
@@ -547,7 +545,9 @@ async def reload_devices_from_file(file_path: str, app: "KamioApp") -> bool:
             if app.registry.get_class(removed_type) is not prev_cls:
                 continue
             removed_cls = app.registry.unregister_class(removed_type)
-            if removed_cls is None:  # pragma: no cover - get_class() check above guarantees presence
+            if (
+                removed_cls is None
+            ):  # pragma: no cover - get_class() check above guarantees presence
                 continue
             for rule in list(app.rules.rules):
                 rule_cls = rule.device_class
@@ -684,8 +684,12 @@ def _load_module_from_file(file_path: str):
             # reload() identity semantics are preserved (mod2 is mod1)
             # while names removed from the file are really deleted.
             preserved = {
-                "__name__", "__file__", "__spec__", "__loader__",
-                "__package__", "__builtins__",
+                "__name__",
+                "__file__",
+                "__spec__",
+                "__loader__",
+                "__package__",
+                "__builtins__",
             }
             for key in list(existing.__dict__):
                 if key not in fresh.__dict__ and key not in preserved:
@@ -720,7 +724,7 @@ def _func_code_file(func: Callable) -> Optional[str]:
     code = getattr(func, "__code__", None)
     if code is None:
         return None
-    return os.path.abspath(code.co_filename)
+    return cast(Optional[str], os.path.abspath(code.co_filename))
 
 
 def _module_rule_funcs(module, abs_path: str) -> Dict[str, List[Callable]]:

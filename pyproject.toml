@@ -60,6 +60,7 @@ test = [
     "pytest-mock>=3.11",
     "pytest-timeout>=2.2",
     "amqtt>=0.10",
+    "certifi>=2023.0",
 ]
 
 # Full bundle

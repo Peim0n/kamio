@@ -54,8 +54,9 @@ class TestFieldHelpers:
             class BadDefault(Device):
                 pressure: float = state(default=-10.0, min=0.0, max=100.0)
 
-        assert any("pressure" in r.message and "fails validation" in r.message
-                   for r in caplog.records)
+        assert any(
+            "pressure" in r.message and "fails validation" in r.message for r in caplog.records
+        )
 
     def test_required_field_without_value_warns(self, caplog):
         class NeedsValue(Device):
@@ -63,8 +64,7 @@ class TestFieldHelpers:
 
         with caplog.at_level(logging.WARNING, logger="Kamio.device.NeedsValue"):
             NeedsValue()
-        assert any("required" in r.message and "sensor_id" in r.message
-                   for r in caplog.records)
+        assert any("required" in r.message and "sensor_id" in r.message for r in caplog.records)
 
     def test_framework_localns_survives_missing_modules(self, monkeypatch):
         """_framework_localns is best-effort: missing modules are skipped."""
@@ -88,6 +88,7 @@ class TestFieldHelpers:
 # ------------------------------------------------------------------
 # Rule registration validation
 # ------------------------------------------------------------------
+
 
 async def _async_rule(event, app):
     pass
@@ -289,12 +290,8 @@ class TestMqttEdges:
         from kamio.core.mqtt_connection import MqttConnection
 
         ctx = MagicMock()
-        MqttConnection._apply_tls_options(
-            ctx, {"certfile": "cert.pem", "keyfile": "key.pem"}
-        )
-        ctx.load_cert_chain.assert_called_once_with(
-            certfile="cert.pem", keyfile="key.pem"
-        )
+        MqttConnection._apply_tls_options(ctx, {"certfile": "cert.pem", "keyfile": "key.pem"})
+        ctx.load_cert_chain.assert_called_once_with(certfile="cert.pem", keyfile="key.pem")
 
 
 class TestEnvelope:
@@ -318,9 +315,7 @@ class TestEnvelope:
         Kamio's own discovery emits exactly this shape for payload_on/off."""
         from kamio.core.envelope import Envelope, EnvelopeType
 
-        env = Envelope.from_dict(
-            {"source": "ha", "method": "set_power", "params": {"value": True}}
-        )
+        env = Envelope.from_dict({"source": "ha", "method": "set_power", "params": {"value": True}})
         assert env is not None
         assert env.type is EnvelopeType.SERVER_COMMAND
         assert env.source == "ha"
@@ -357,6 +352,7 @@ class TestApplicationEdges:
     @pytest.mark.asyncio
     async def test_add_device_uninspectable_on_init(self, mock_mqtt):
         """on_init that resists inspect.signature (C builtin) still gets kwargs."""
+
         class WeirdInit(Device):
             on_init = iter  # inspect.signature(iter) raises ValueError
 

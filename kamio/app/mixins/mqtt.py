@@ -53,27 +53,31 @@ class MqttDispatchMixin:
         callback.  Awaitable results of the previous callback are scheduled
         on the app event loop.
         """
+        client = self.mqtt_client
+        if client is None:
+            return
+        chain = self._chain_mqtt_callback
         for attr, handler in (
             ("on_message", self._on_mqtt_message),
             ("on_connect", self._on_mqtt_connect),
             ("on_disconnect", self._on_mqtt_disconnect),
         ):
-            prev = getattr(self.mqtt_client, attr, None)
+            prev = getattr(client, attr, None)
             # gmqtt wraps every assigned callback as partial(cb, client) —
             # compare the *unwrapped* callable for the identity check.
             inner = getattr(prev, "func", prev)
             if prev is None or inner == handler:
-                setattr(self.mqtt_client, attr, handler)
+                setattr(client, attr, handler)
             elif getattr(inner, "_kamio_for", None) is self:
                 # Re-install by this app: rebuild on the *original* user
                 # callback so the Kamio handler is not duplicated.
-                orig = inner._kamio_prev
+                orig = getattr(inner, "_kamio_prev", None)
                 if orig is None:
-                    setattr(self.mqtt_client, attr, handler)
+                    setattr(client, attr, handler)
                 else:
-                    setattr(self.mqtt_client, attr, self._chain_mqtt_callback(attr, handler, orig))
+                    setattr(client, attr, chain(attr, handler, orig))
             else:
-                setattr(self.mqtt_client, attr, self._chain_mqtt_callback(attr, handler, prev))
+                setattr(client, attr, chain(attr, handler, prev))
 
     def _chain_mqtt_callback(self: Any, attr: str, kamio_handler, prev):
         """Build a gmqtt callback that runs ``kamio_handler`` then ``prev``.
@@ -134,8 +138,8 @@ class MqttDispatchMixin:
         # Marked so a repeated _install_mqtt_callbacks() recognises our own
         # wrapper and rebuilds on the original callback instead of stacking
         # chained-on-chained (which would double-dispatch the handler).
-        chained._kamio_for = self
-        chained._kamio_prev = prev
+        setattr(chained, "_kamio_for", self)
+        setattr(chained, "_kamio_prev", prev)
         return chained
 
     def _publish_event_threadsafe(self: Any, event_type: str, data: Dict[str, Any]) -> None:

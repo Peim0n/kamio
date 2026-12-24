@@ -228,6 +228,4 @@ class LifecycleMixin:
         except asyncio.TimeoutError:
             # wait_for already cancelled and drained the gather — nothing
             # left to re-await; just report the stragglers.
-            logger.warning(
-                f"{len(pending)} background tasks did not finish within {timeout}s"
-            )
+            logger.warning(f"{len(pending)} background tasks did not finish within {timeout}s")

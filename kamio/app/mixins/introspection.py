@@ -108,9 +108,7 @@ class IntrospectionMixin:
                 if existing is None:
                     fields_spec = {
                         fname: make_field(fspec)
-                        for fname, fspec in dspec.get("schema", {})
-                        .get("fields", {})
-                        .items()
+                        for fname, fspec in dspec.get("schema", {}).get("fields", {}).items()
                     }
                     cls = make_device_class(dspec.get("type", "device"), fields_spec)
                     await self.add_device(did, cls)

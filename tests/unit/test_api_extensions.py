@@ -539,8 +539,9 @@ def test_logging_plugin_logs_filtered_payload_when_enabled(caplog):
     plugin = LoggingPlugin()
     plugin.configure({"event_level": "INFO"})
     with caplog.at_level(logging.INFO, logger=plugin.logger.name):
-        plugin._log_event({"type": "device_state_changed", "ts": None,
-                           "data": {"device": object(), "value": 1}})
+        plugin._log_event(
+            {"type": "device_state_changed", "ts": None, "data": {"device": object(), "value": 1}}
+        )
 
     assert any(r.getMessage() == "event received: {'value': 1}" for r in caplog.records)
 
