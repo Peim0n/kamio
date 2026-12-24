@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kamio"
-version = "1.2.0b"
+version = "1.2.0"
 description = "Declarative asynchronous IoT framework for Python with MQTT support"
 readme = "README.md"
 license = "Apache-2.0"
@@ -14,7 +14,7 @@ authors = [
 keywords = ["iot", "mqtt", "home-automation", "asyncio", "framework", "smart-home"]
 requires-python = ">=3.10"
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
@@ -28,7 +28,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "gmqtt>=0.8,<0.9",
+    "gmqtt>=0.8,<0.11",
 ]
 
 [project.optional-dependencies]
@@ -46,7 +46,10 @@ broker = ["amqtt>=0.10"]
 
 # Development
 dev = [
-    "black>=23.0",
+    # Pin black to one year-version: formatting rules change between
+    # releases (26.10 vs 26.12 disagree) and 26.12 requires Python>=3.11,
+    # so CI must resolve the same build developers on 3.10 can install.
+    "black>=26.10,<26.11",
     "isort>=5.12",
     "mypy>=1.0",
     "pylint>=2.17",
@@ -60,6 +63,7 @@ test = [
     "pytest-mock>=3.11",
     "pytest-timeout>=2.2",
     "amqtt>=0.10",
+    "certifi>=2023.0",
 ]
 
 # Full bundle
@@ -69,7 +73,7 @@ full = [
     "aiohttp>=3.8.0",
     "watchdog>=3.0",
     "amqtt>=0.10",
-    "black>=23.0",
+    "black>=26.10,<26.11",
     "isort>=5.12",
     "mypy>=1.0",
     "pylint>=2.17",

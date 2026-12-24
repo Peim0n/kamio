@@ -22,7 +22,7 @@ from .errors import (
 from .mcp_server import KamioTools
 from .plugins.base import Plugin
 
-__version__ = "1.2.0b"
+__version__ = "1.2.0"
 __all__ = [
     "KamioApp",
     "Device",

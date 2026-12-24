@@ -1042,15 +1042,16 @@ async def handle_command(self, method_name: str, params: dict) -> Any:
     """
     Handles an incoming command.
 
-    Executes in a fixed order: **policy → driver → @command → set_<field>**.
+    Executes in a fixed order: **policy → set_<field> route → driver → @command**.
 
     1. ``denied_commands`` / ``dry_run`` are checked first — a denied or
        dry-run command never reaches the driver. The same policy applies to
        ``set_<field>`` state writes via :meth:`handle_state`.
-    2. The attached driver gets the command via ``driver.execute``.
-    3. A method decorated with :func:`command` on the class runs.
-    4. ``set_<field>`` commands for writable state fields fall back to
-       :meth:`handle_state` (Home Assistant compatibility).
+    2. ``set_<field>`` commands for writable state fields route through
+       :meth:`handle_state` (Home Assistant compatibility) — an explicit
+       ``@command`` with the same name takes precedence over this route.
+    3. The attached driver gets the command via ``driver.execute``.
+    4. A method decorated with :func:`command` on the class runs.
     
     Parameters:
         method_name: Command name
@@ -1266,7 +1267,7 @@ def rule(func: Any = None, *, fields: Optional[list] = None, description: Option
 
             @rule(fields=["power"])
             async def on_power_change(self, event: RuleEvent, app):
-                if event.data.get("power"):
+                if event.get("power"):
                     print("Light turned on")
     """
 ```
@@ -1795,11 +1796,14 @@ class EnvelopeType(Enum):
     DEVICE_STATE = "ds"      # Device state
     DEVICE_TELEMETRY = "dt"  # Telemetry
     DEVICE_EVENT = "de"      # Event
-    SERVER_COMMAND = "sc"     # Server command
+    SERVER_COMMAND = "sc"    # Server command
+    DEVICE_COMMAND = "dc"    # Command to a device
     COMMAND_ACK = "ca"       # Command acknowledgment
     STATE_ACK = "sa"         # State acknowledgment
+    SERVER_EVENT = "se"      # Server event
     KEEPALIVE = "k"          # Keep-alive
     DEVICE_CONFIG = "conf"   # Configuration
+    UNKNOWN = "unknown"      # Unrecognized payload
 ```
 
 ### `topics`

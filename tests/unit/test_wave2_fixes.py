@@ -115,9 +115,7 @@ async def test_driver_params_merged_into_execute_params():
     device = await app.add_device("gpio1", GpioLamp, driver=driver)
 
     await device.handle_state({"relay": True})
-    assert driver.calls == [
-        ("set_relay", {"pin": 17, "chip": "/dev/gpiochip0", "value": True})
-    ]
+    assert driver.calls == [("set_relay", {"pin": 17, "chip": "/dev/gpiochip0", "value": True})]
 
 
 # ---------------------------------------------------------------------------

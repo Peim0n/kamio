@@ -254,7 +254,7 @@ class ModbusTCPDriver(BaseDriver):
                         self.logger.warning(f"Modbus TCP exchange failed, reconnecting: {e}")
                         # Exponential backoff between attempts — retrying
                         # immediately can hammer a struggling device.
-                        await asyncio.sleep(min(0.05 * (2 ** attempt), 1.0))
+                        await asyncio.sleep(min(0.05 * (2**attempt), 1.0))
                         try:
                             await self._reconnect()
                         except Exception as re_err:

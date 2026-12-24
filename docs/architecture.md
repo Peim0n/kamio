@@ -136,7 +136,9 @@ Incoming MQTT message (_on_mqtt_message — called from MQTT thread)
       ├── device_id found → device_nodes[device_id].dispatch()
       └── device_id == "all" → dispatch to all nodes  [broadcast only]
 
-DeviceNode.dispatch → Envelope.parse → DeviceHandler(envelope)
+DeviceNode.dispatch → Envelope.from_json (only for topic suffixes in
+  ENVELOPE_MSG_TYPES; plain-text topics like "availability" skip decode)
+  → DeviceHandler(envelope)
   ├── DEVICE_STATE   → Device.handle_state()
   │     └── validate → driver.execute (if present) → _apply_state_changes (stored + retained publish)
   │         └── _on_state_changed(id, field, old, new)  [callback from DeviceHandler]

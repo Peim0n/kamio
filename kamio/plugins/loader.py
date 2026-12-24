@@ -5,7 +5,7 @@ import importlib
 import importlib.util
 import logging
 import os
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Type
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Type, cast
 
 from kamio.plugins.base import Plugin
 
@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from kamio.app import KamioApp
     from kamio.core.event_bus import EventBus
     from kamio.core.hooks import HooksManager
+    from kamio.device import Device
 
 logger = logging.getLogger("Kamio.plugin_loader")
 
@@ -37,7 +38,7 @@ class PluginContext:
         self._events: List[tuple] = []
         self._hooks: List[tuple] = []
         self._rules: List[Callable] = []
-        self._device_classes: List[type] = []
+        self._device_classes: List[Type[Device]] = []
         self._tasks: Set[asyncio.Task] = set()
         self._logger = logging.getLogger(f"Kamio.plugin.{plugin_name}")
 
@@ -84,7 +85,7 @@ class PluginContext:
         self._rules.append(registered)
         return registered
 
-    def register_device_class(self, device_class: type) -> type:
+    def register_device_class(self, device_class: Type[Device]) -> Type[Device]:
         """Register a :class:`Device` subclass provided by this plugin.
 
         The class (and the device-level rules ``app.register`` attaches to
@@ -289,7 +290,7 @@ class PluginLoader:
             if plugin_name in p.dependencies and name != plugin_name
         ]
         if dependents:
-            raise ValueError(f"Cannot unload plugin '{plugin_name}': " f"required by {dependents}")
+            raise ValueError(f"Cannot unload plugin '{plugin_name}': required by {dependents}")
 
         try:
             await plugin.on_unload(self.app)
@@ -457,7 +458,7 @@ class PluginLoader:
         for name in names:
             attr = getattr(module, name, None)
             if PluginLoader._is_plugin_class(attr) and attr not in seen:
-                seen.append(attr)
+                seen.append(cast(Type[Plugin], attr))
         seen.sort(key=lambda c: c.__name__)
         return seen
 

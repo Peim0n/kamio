@@ -1,6 +1,6 @@
 """Bounded-run helper for CI example sweeps.
 
-Long-running demos (04, 06, 08, 14) use ``run_bounded`` so CI can cap the
+Long-running demos (04, 06, 08, 09, 14) use ``run_bounded`` so CI can cap the
 total runtime via the ``KAMIO_EXAMPLE_MAX_DURATION`` environment variable
 (seconds, float).  When unset or <= 0 the example runs to completion as usual.
 """

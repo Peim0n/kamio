@@ -94,7 +94,7 @@ class KamioTools:
         if not isinstance(fields, dict):
             raise TypeError(
                 f"create_device: 'fields' must be a dict {{name: spec}}, "
-                f"got {type(fields).__name__}"
+                f"got {fields.__class__.__name__}"
             )
         spec = {n: make_field(f) for n, f in fields.items()}
         await self.app.add_device(device_id, make_device_class(type, spec))

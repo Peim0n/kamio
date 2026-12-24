@@ -30,7 +30,6 @@ from kamio.core.event_bus import EventBus
 from kamio.core.hooks import HooksManager
 from kamio.core.hot_reload import HotReloadManager
 from kamio.core.mqtt_connection import MqttConnection
-from kamio.device import Device
 from kamio.discovery import HADiscovery
 from kamio.drivers.base import BaseDriver
 from kamio.plugins.loader import PluginLoader
@@ -76,7 +75,7 @@ class KamioApp(
 
         @app.rule(device=MyLight, fields=["power"])
         async def on_power(event, app):
-            print(event.data["power"])
+            print(event.get("power"))
 
         async def main():
             await app.add_device("light_1", MyLight)

@@ -48,6 +48,9 @@ pip install kamio[gpio]           # GPIO (gpiod)
 pip install kamio[serial]          # Serial (pyserial)
 pip install kamio[http]            # HTTP (aiohttp)
 pip install kamio[all-drivers]   # all external driver dependencies (gpiod, pyserial, aiohttp)
+pip install kamio[broker]         # embedded MQTT broker for tests (amqtt)
+pip install kamio[hot-reload]     # hot-reload support
+pip install kamio[full]           # everything above
 pip install kamio[dev]            # formatting, type checking
 pip install kamio[test]           # pytest, pytest-asyncio
 ```
@@ -80,7 +83,7 @@ class MotionSensor(Device):
 
 @app.rule(device=MotionSensor, fields=["motion_detected"])
 async def on_motion(event, app):
-    if event.data["motion_detected"]:
+    if event.get("motion_detected"):
         await app.set_state("living_room", power=True, brightness=200)
 
 
@@ -179,7 +182,7 @@ Kamio_LOG_LEVEL=DEBUG
 
 ```
 tests/
-  unit/         # isolated component tests (845 tests, 96% coverage)
+  unit/         # isolated component tests (1062 tests, 100% coverage)
   stress/       # load tests (16 tests)
 ```
 

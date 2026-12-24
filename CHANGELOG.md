@@ -2,6 +2,23 @@
 
 All notable changes to Kamio will be documented in this file.
 
+## [1.2.0] - 2026-12-24
+
+Stable release of the 1.2 line.  On top of the `1.2.0b` changes:
+
+### Changed
+- **Envelope decode is gated on the topic suffix** — `Envelope.from_json` runs only when the topic ends with a known `EnvelopeType` suffix (`dt`, `ds`, `sa`, `sc`, `dc`, `ca`, `de`, `se`, `k`, `conf`, `unknown`); plain-text topics such as `Kamio/v1/{id}/availability` skip decode entirely instead of logging a parse error. **Behavioural change:** devices now also accept `se`/`dc`/`unknown` envelope suffixes (previously silently dropped).
+- **Flat command payloads** — a dict `{"source", "method", "params"}` with no `"type"` key is promoted to `SERVER_COMMAND` (the exact shape Kamio's own HA discovery emits for `payload_on`/`payload_off`/`command_template`), so Home Assistant commands execute without a bridge. Payloads carrying extra keys or a non-dict `params` stay `UNKNOWN`.
+- **`_apply_state_changes` triggers local side-effects before publish** — `_on_state_changed`/`_on_rules_trigger` run *before* `node.publish`, so a dead broker can no longer suppress local automation.
+- **`publish_telemetry` triggers rules locally** — same `_on_rules_trigger` path as state, deduplicated against the broker echo via `EchoCache`; rules no longer depend on the network roundtrip.
+- **gmqtt range widened to `>=0.8,<0.11`** — 0.10.x supported (adds `credentials_provider`); CI compat matrix covers `gmqtt==0.8.0` and `gmqtt==0.10.0`.
+- **black pinned to `>=26.10,<26.11`** in `dev`/`test` extras — formatting rules diverge between year-versions and 26.12 requires Python>=3.11; CI and local runs now agree.
+
+### Fixed
+- **gmqtt mid-pool exhaustion on reconnect** — `MqttConnection.note_connected()` frees packet-ids leaked in `IdGenerator._used_ids` when the transport dies mid-flight (which silently broke every subsequent QoS1 publish/subscribe once `receive_maximum` was reached). Skipped while the QoS1 resend queue is non-empty, so `clean_session=False` session restores cannot collide with in-flight resends.
+- **HA discovery publishes** — retained config/availability messages now go out at `qos=0` instead of defaulting to QoS1 (retained burst publishes exhausted the gmqtt mid pool).
+- **`mcp_server` shadowed builtin `type`** — the `type` parameter hid the builtin in `type(fields)`, breaking schema generation.
+
 ## [1.2.0b] - 2026-12-23
 
 ### Changed — explicit State/Telemetry field API

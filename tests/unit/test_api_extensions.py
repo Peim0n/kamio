@@ -539,8 +539,9 @@ def test_logging_plugin_logs_filtered_payload_when_enabled(caplog):
     plugin = LoggingPlugin()
     plugin.configure({"event_level": "INFO"})
     with caplog.at_level(logging.INFO, logger=plugin.logger.name):
-        plugin._log_event({"type": "device_state_changed", "ts": None,
-                           "data": {"device": object(), "value": 1}})
+        plugin._log_event(
+            {"type": "device_state_changed", "ts": None, "data": {"device": object(), "value": 1}}
+        )
 
     assert any(r.getMessage() == "event received: {'value': 1}" for r in caplog.records)
 
@@ -573,3 +574,22 @@ async def test_ha_discovery_publishes_availability(mock_mqtt):
     await app.ha_discovery.clear(device)
     topics = {t: p for t, p, _, _ in mock_mqtt.published}
     assert topics.get(avail) == b"offline"
+
+
+@pytest.mark.asyncio
+async def test_ha_discovery_publishes_qos0(mock_mqtt):
+    """Discovery publishes must use qos=0 — a retained burst of QoS>0
+    messages exhausts the broker's packet-id pool (mosquitto
+    receive_maximum=20) and configs are silently dropped."""
+    mock_mqtt.simulate_connect()
+    app = KamioApp(mqtt_broker=mock_mqtt, client_id="ha-qos")
+
+    class Sensor(Device):
+        temperature: float = state(default=21.0)
+
+    device = await app.add_device("s1", Sensor)
+    app.enable_ha_discovery()
+    await app.ha_discovery.announce(device)
+    assert mock_mqtt.published
+    assert all(qos == 0 for _, _, qos, _ in mock_mqtt.published)
+    assert all(retain for _, _, _, retain in mock_mqtt.published)

@@ -54,8 +54,9 @@ class TestFieldHelpers:
             class BadDefault(Device):
                 pressure: float = state(default=-10.0, min=0.0, max=100.0)
 
-        assert any("pressure" in r.message and "fails validation" in r.message
-                   for r in caplog.records)
+        assert any(
+            "pressure" in r.message and "fails validation" in r.message for r in caplog.records
+        )
 
     def test_required_field_without_value_warns(self, caplog):
         class NeedsValue(Device):
@@ -63,8 +64,7 @@ class TestFieldHelpers:
 
         with caplog.at_level(logging.WARNING, logger="Kamio.device.NeedsValue"):
             NeedsValue()
-        assert any("required" in r.message and "sensor_id" in r.message
-                   for r in caplog.records)
+        assert any("required" in r.message and "sensor_id" in r.message for r in caplog.records)
 
     def test_framework_localns_survives_missing_modules(self, monkeypatch):
         """_framework_localns is best-effort: missing modules are skipped."""
@@ -88,6 +88,7 @@ class TestFieldHelpers:
 # ------------------------------------------------------------------
 # Rule registration validation
 # ------------------------------------------------------------------
+
 
 async def _async_rule(event, app):
     pass
@@ -289,12 +290,8 @@ class TestMqttEdges:
         from kamio.core.mqtt_connection import MqttConnection
 
         ctx = MagicMock()
-        MqttConnection._apply_tls_options(
-            ctx, {"certfile": "cert.pem", "keyfile": "key.pem"}
-        )
-        ctx.load_cert_chain.assert_called_once_with(
-            certfile="cert.pem", keyfile="key.pem"
-        )
+        MqttConnection._apply_tls_options(ctx, {"certfile": "cert.pem", "keyfile": "key.pem"})
+        ctx.load_cert_chain.assert_called_once_with(certfile="cert.pem", keyfile="key.pem")
 
 
 class TestEnvelope:
@@ -311,6 +308,58 @@ class TestEnvelope:
 
         assert Envelope.from_json(None) is None
         assert Envelope.from_json(123) is None
+
+    def test_flat_command_payload_becomes_server_command(self):
+        """HA-style flat dicts {"source","method","params"} without a "type"
+        field are wrapped as SERVER_COMMAND instead of dropped as UNKNOWN —
+        Kamio's own discovery emits exactly this shape for payload_on/off."""
+        from kamio.core.envelope import Envelope, EnvelopeType
+
+        env = Envelope.from_dict({"source": "ha", "method": "set_power", "params": {"value": True}})
+        assert env is not None
+        assert env.type is EnvelopeType.SERVER_COMMAND
+        assert env.source == "ha"
+        assert env.data == {"method": "set_power", "params": {"value": True}}
+
+    def test_flat_payload_without_method_stays_unknown(self):
+        """A dict with neither "type" nor "method" is not a command."""
+        from kamio.core.envelope import Envelope, EnvelopeType
+
+        env = Envelope.from_dict({"source": "x", "foo": 1})
+        assert env is not None
+        assert env.type is EnvelopeType.UNKNOWN
+
+    def test_flat_payload_with_extra_keys_stays_unknown(self):
+        """A dict carrying a "method" field next to other data (telemetry,
+        config, arbitrary JSON) must NOT be promoted to a command — the
+        flat-command heuristic only applies to the exact command shape."""
+        from kamio.core.envelope import Envelope, EnvelopeType
+
+        env = Envelope.from_dict({"source": "x", "method": "reboot", "temp": 21})
+        assert env is not None
+        assert env.type is EnvelopeType.UNKNOWN
+
+    def test_flat_payload_non_str_method_stays_unknown(self):
+        from kamio.core.envelope import Envelope, EnvelopeType
+
+        env = Envelope.from_dict({"method": 5})
+        assert env is not None
+        assert env.type is EnvelopeType.UNKNOWN
+
+    def test_flat_payload_non_dict_params_stays_unknown(self):
+        from kamio.core.envelope import Envelope, EnvelopeType
+
+        env = Envelope.from_dict({"method": "set_power", "params": "abc"})
+        assert env is not None
+        assert env.type is EnvelopeType.UNKNOWN
+
+    def test_flat_payload_without_params_gets_empty_dict(self):
+        from kamio.core.envelope import Envelope, EnvelopeType
+
+        env = Envelope.from_dict({"source": "ha", "method": "toggle"})
+        assert env is not None
+        assert env.type is EnvelopeType.SERVER_COMMAND
+        assert env.data == {"method": "toggle", "params": {}}
 
 
 # ------------------------------------------------------------------
@@ -335,6 +384,7 @@ class TestApplicationEdges:
     @pytest.mark.asyncio
     async def test_add_device_uninspectable_on_init(self, mock_mqtt):
         """on_init that resists inspect.signature (C builtin) still gets kwargs."""
+
         class WeirdInit(Device):
             on_init = iter  # inspect.signature(iter) raises ValueError
 

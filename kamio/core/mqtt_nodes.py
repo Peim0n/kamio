@@ -188,7 +188,10 @@ class BaseNode:
         dev_id, msg_type = topics.parse(topic)
         if not self.accepts(dev_id):
             return
-        self.dispatch_envelope(topic, msg_type, Envelope.from_json(payload))
+        # Only envelope topics carry JSON; plain-text payloads such as
+        # retained availability markers are not envelopes.
+        env = Envelope.from_json(payload) if msg_type in topics.ENVELOPE_MSG_TYPES else None
+        self.dispatch_envelope(topic, msg_type, env)
 
     def dispatch_envelope(
         self, topic: str, msg_type: Optional[str], env: Optional[Envelope]

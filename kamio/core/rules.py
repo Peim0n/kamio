@@ -5,7 +5,18 @@ import inspect
 import logging
 import weakref
 from collections import defaultdict
-from typing import TYPE_CHECKING, Any, Callable, Coroutine, Dict, List, Optional, Tuple, Type
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Coroutine,
+    Dict,
+    List,
+    Optional,
+    Tuple,
+    Type,
+    cast,
+)
 
 if TYPE_CHECKING:
     from ..app import KamioApp
@@ -54,7 +65,7 @@ class RuleEvent:
         """
         if self.device_id is None:
             return self.data
-        return self.data.get(self.device_id, {})
+        return cast(Dict[str, Any], self.data.get(self.device_id, {}))
 
     def get(self, key: str, default: Any = None) -> Any:
         """Return ``changes[key]`` or ``default``.
@@ -141,7 +152,9 @@ class Rule:
                 )
             for dev_id, watched_fields in watch.items():
                 if not isinstance(dev_id, str) or not dev_id:
-                    raise ValueError(f"Rule watch device id must be a non-empty str, got {dev_id!r}")
+                    raise ValueError(
+                        f"Rule watch device id must be a non-empty str, got {dev_id!r}"
+                    )
                 if (
                     not isinstance(watched_fields, (list, tuple))
                     or not watched_fields
@@ -177,7 +190,7 @@ class Rule:
         ``@rule`` methods must still be invoked bound (otherwise the unbound
         method would silently receive the ``RuleEvent`` as ``self``).
         """
-        if isinstance(device_instance, self.device_class):
+        if self.device_class is not None and isinstance(device_instance, self.device_class):
             return True
         inst_type = getattr(type(device_instance), "device_type", None)
         rule_type = getattr(self.device_class, "device_type", None)
@@ -204,7 +217,7 @@ class Rule:
         # indexes/looks up rules by device_instance.device_type().
         device_type_fn = getattr(self.device_class, "device_type", None)
         if callable(device_type_fn):
-            return device_type_fn()
+            return cast(Optional[str], device_type_fn())
         return self.device_class.__name__.lower()
 
     async def run(
