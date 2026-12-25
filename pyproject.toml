@@ -11,11 +11,37 @@ license = "Apache-2.0"
 authors = [
     {name = "Daniil Sytnikov", email = "d.sytnikov@int-sys.ru"},
 ]
-keywords = ["iot", "mqtt", "home-automation", "asyncio", "framework", "smart-home"]
+keywords = [
+    "iot",
+    "iot-framework",
+    "mqtt",
+    "mqtt-v5",
+    "home-automation",
+    "smart-home",
+    "home-assistant",
+    "asyncio",
+    "framework",
+    "declarative",
+    "hardware",
+    "gpio",
+    "serial",
+    "modbus",
+    "telemetry",
+    "automation",
+    "distributed-systems",
+    "industrial-iot",
+    "industrial-automation",
+    "scalability",
+    "high-throughput",
+    "hot-reload",
+    "plugin-system",
+]
 requires-python = ">=3.10"
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
+    "Intended Audience :: Manufacturing",
+    "Framework :: AsyncIO",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -23,8 +49,12 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
     "Topic :: Home Automation",
+    "Topic :: System :: Distributed Computing",
     "Topic :: System :: Hardware",
+    "Topic :: System :: Hardware :: Hardware Drivers",
+    "Topic :: System :: Networking",
     "Operating System :: OS Independent",
+    "Typing :: Typed",
 ]
 
 dependencies = [
