@@ -1,35 +1,36 @@
-"""Глубокий разбор подводных камней конфигурации Kamio (Config).
+"""An in-depth analysis of the pitfalls of the Kamio (Config) configuration.
 
-Этот файл — НЕ базовый туториал. Он демонстрирует неочевидное поведение
-класса ``kamio.config.Config``, которое может удивить разработчиков
-фреймворка:
+This file is NOT a basic tutorial. It demonstrates non-obvious behavior
+of the ``kamio.config.Config`` class, which may surprise framework
+developers:
 
-1. Отсутствующий файл конфигурации — только WARNING, работа продолжается
-   с дефолтами (исключение НЕ выбрасывается).
-2. Лимит размера файла конфигурации — 1 МБ; превышение вызывает ValueError.
-3. Верхний уровень JSON должен быть dict (object), не list и не скаляр.
-4. Известные ключи УДАЛЯЮТСЯ из raw-словаря (мутация in-place) — после
-   парсинга в ``_extra`` остаются только неизвестные ключи.
-5. Неверный log_level — молчаливый откат к INFO (без исключения).
-6. get() с точечной нотацией: плоские ключи берутся из settings, вложенные
-   из _extra.
-7. Boolean-кастинг: только "true", "1", "yes", "on" (case-insensitive);
-   всё остальное — False.
-8. Ошибка каста: возвращается default с WARNING (без исключения).
-9. Префикс env-переменной: case-insensitive сопоставление, НО
-   case-sensitive срезание (потенциальный баг на Windows).
-10. Двойное подчёркивание → точка: "a__b" → "a.b", но "a___b" → "a.b"
-    (тройное становится single+dot — неочевидное поведение replace).
-11. Приоритет: env > file > default.
-12. _get_nested возвращает None для отсутствующего ключа — неотличимо от
-    значения None.
-13. _set_nested перезаписывает промежуточные не-dict ключи.
-14. Валидация broker: проверяется только тип (str), не формат URL.
-15. Валидация log_level: case-sensitive — "info" не пройдёт, "INFO" да.
+1. Missing configuration file - WARNING only, work continues
+   with defaults (exception is NOT raised).
+2. The configuration file size limit is 1 MB; exceeding raises ValueError.
+3. The top level of JSON must be a dict (object), not a list or a scalar.
+4. Known keys are REMOVED from the raw dictionary (in-place mutation) - after
+   parsing, only unknown keys remain in ``_extra``.
+5. Incorrect log_level - silent rollback to INFO (without exception).
+6. get() with dot notation: flat keys are taken from settings, nested
+   from _extra.
+7. Boolean casting: only “true”, “1”, “yes”, “on” (case-insensitive);
+   everything else is False.
+8. Cast error: default is returned with WARNING (without exception).
+9. Env variable prefix: case-insensitive mapping, BUT
+   case-sensitive cutting (potential bug on Windows).
+10. Double underscore → period: "a__b" → "a.b", but "a___b" → "a.b"
+    (triple becomes single+dot - non-obvious replace behavior).
+11. Precedence: env > file > default.
+12. _get_nested returns None for a missing key - indistinguishable from
+    None values.
+13. _set_nested overwrites intermediate non-dict keys.
+14. Broker validation: only the type (str) is checked, not the URL format.
+15. Log_level validation: case-sensitive - “info” will not work, “INFO” will work.
 
-Все примеры запускаются БЕЗ MQTT-брокера — используются прямые вызовы
-API, моки и assertions.
+All examples run WITHOUT an MQTT broker - direct calls are used
+APIs, mocks and assertions.
 """
+
 from __future__ import annotations
 
 import json
@@ -43,123 +44,113 @@ from kamio.config import Config, Settings
 
 
 class TestConfigGotchas(unittest.TestCase):
-    """Тесты, доказывающие неочевидное поведение Config."""
+    """Tests proving non-obvious behavior of Config."""
 
     def setUp(self):
-        """Очищаем env от переменных Kamio_ перед каждым тестом."""
-        # НЕЛЬЗЯ: забыть очистить env — тесты будут влиять друг на друга
-        # ПРАВИЛЬНО: сохраняем и восстанавливаем окружение
-        self._saved_env = {
-            k: v for k, v in os.environ.items() if k.upper().startswith("KAMIO_")
-        }
+        """We clear env of Kamio_ variables before each test."""
+        # DON'T: forget cleanup env - tests will influence each other
+        # CORRECT: saving and restoring the environment
+        self._saved_env = {k: v for k, v in os.environ.items() if k.upper().startswith("KAMIO_")}
         for k in list(os.environ.keys()):
             if k.upper().startswith("KAMIO_"):
                 del os.environ[k]
 
     def tearDown(self):
-        """Восстанавливаем env после теста."""
+        """Restoring env after the test."""
         for k in list(os.environ.keys()):
             if k.upper().startswith("KAMIO_"):
                 del os.environ[k]
         os.environ.update(self._saved_env)
 
     # ------------------------------------------------------------------
-    # 1. Отсутствующий файл — WARNING, не исключение
+    # 1. Missing file - WARNING, no exception
     # ------------------------------------------------------------------
     def test_missing_config_file_warning_not_exception(self):
-        """Отсутствующий файл конфигурации вызывает WARNING, но НЕ исключение.
+        """A missing configuration file raises a WARNING but NOT an exception.
 
-        Готча: многие ожидают FileNotFoundError, но Config продолжает работу
-        с дефолтами. Это может скрыть опечатку в пути.
+        Gotcha: many expect FileNotFoundError, but Config continues to work
+        with defaults. This may hide a typo along the way.
         """
-        # НЕВЕРНО: ожидать исключение при отсутствии файла
+        # WRONG: expect exception if file is missing
         # with self.assertRaises(FileNotFoundError):
         #     Config("/nonexistent/path.json")
 
-        # ПРАВИЛЬНО: Config продолжает работу с дефолтами
+        # CORRECT: Config continues to work with defaults
         cfg = Config("/nonexistent/path/to/config.json")
 
-        # Значения по умолчанию применены
-        assert cfg.mqtt_broker == "mqtt://localhost:1883", (
-            f"Ожидался дефолтный broker, получили {cfg.mqtt_broker!r}"
-        )
-        assert cfg.log_level == logging.INFO, (
-            f"Ожидался log_level=INFO, получили {cfg.log_level}"
-        )
-        print("  [OK] Отсутствующий файл → WARNING + дефолты (без исключения)")
+        # Default values applied
+        assert (
+            cfg.mqtt_broker == "mqtt://localhost:1883"
+        ), f"Expected default broker, received {cfg.mqtt_broker!r}"
+        assert cfg.log_level == logging.INFO, f"Expected log_level=INFO, received {cfg.log_level}"
+        print("  [OK] Missing file -> WARNING + defaults (no exception)")
 
     # ------------------------------------------------------------------
-    # 2. Лимит размера файла — 1 МБ
+    # 2. File size limit - 1 MB
     # ------------------------------------------------------------------
     def test_config_file_size_limit_1mb(self):
-        """Файл конфигурации больше 1 МБ вызывает ValueError.
+        """A configuration file larger than 1 MB raises a ValueError.
 
-        Готча: лимит жёстко задан в коде (1 * 1024 * 1024). Это защита от
-        злонамеренно раздутых конфигов, но может удивить при больших
-        встроенных конфигурациях.
+        Gotcha: the limit is hardcoded (1 * 1024 * 1024). This is protection from
+        maliciously inflated configs, but can surprise you with large
+        built-in configurations.
         """
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False
-        ) as f:
-            # Создаём файл чуть больше 1 МБ
-            # НЕВЕРНО: предполагать, что размер не проверяется
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            # Create a file slightly larger than 1 MB
+            # WRONG: assume size is not checked
             big_data = {"key_" + str(i): "x" * 100 for i in range(11000)}
             json.dump(big_data, f)
             f.flush()
             big_path = f.name
 
         try:
-            # ПРАВИЛЬНО: ожидать ValueError при превышении 1 МБ
+            # CORRECT: Expect ValueError when exceeding 1MB
             with self.assertRaises(ValueError) as ctx:
                 Config(big_path)
             assert "too large" in str(ctx.exception).lower() or "1 MB" in str(
                 ctx.exception
-            ), f"Неожиданное сообщение об ошибке: {ctx.exception}"
-            print("  [OK] Файл >1 МБ → ValueError")
+            ), f"Unexpected error message: {ctx.exception}"
+            print("  [OK] File >1 MB → ValueError")
         finally:
             os.unlink(big_path)
 
     # ------------------------------------------------------------------
-    # 3. Верхний уровень должен быть dict, не list
+    # 3. Top level should be dict, not list
     # ------------------------------------------------------------------
     def test_config_must_be_dict_not_list(self):
-        """JSON-файл должен содержать объект (dict), не массив (list).
+        """The JSON file must contain an object (dict), not an array (list).
 
-        Готча: json.load() успешно парсит list, но Config проверяет тип
-        только после парсинга. Скалярные значения тоже вызовут ошибку.
+        Gotcha: json.load() successfully parses list, but Config checks the type
+        only after parsing. Scalar values ​​will also cause an error.
         """
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False
-        ) as f:
-            # НЕВЕРНО: использовать list как верхний уровень
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            # WRONG: use list as top level
             json.dump([1, 2, 3], f)
             f.flush()
             list_path = f.name
 
         try:
-            # ПРАВИЛЬНО: ожидать ValueError — Config требует dict
+            # CORRECT: expect ValueError - Config requires dict
             with self.assertRaises(ValueError) as ctx:
                 Config(list_path)
-            assert "must contain a JSON object" in str(ctx.exception), (
-                f"Неожиданное сообщение: {ctx.exception}"
-            )
-            print("  [OK] List вместо dict → ValueError")
+            assert "must contain a JSON object" in str(
+                ctx.exception
+            ), f"Unexpected message: {ctx.exception}"
+            print("  [OK] List instead of dict → ValueError")
         finally:
             os.unlink(list_path)
 
     # ------------------------------------------------------------------
-    # 4. Известные ключи удаляются из raw dict (мутация in-place)
+    # 4. Known keys are removed from the raw dict (in-place mutation)
     # ------------------------------------------------------------------
     def test_known_keys_removed_from_raw(self):
-        """Известные ключи (mqtt_broker, log_level) удаляются из raw dict.
+        """Known keys (mqtt_broker, log_level) are removed from the raw dict.
 
-        Готча: после парсинга ``_extra`` содержит ТОЛЬКО неизвестные ключи.
-        Если вы ожидаете найти mqtt_broker через get("mqtt_broker") — он
-        берётся из settings, а не из _extra.
+        Gotcha: after parsing, ``_extra`` contains ONLY unknown keys.
+        If you expect to find mqtt_broker via get("mqtt_broker") - it
+        taken from settings, not from _extra.
         """
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False
-        ) as f:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
             json.dump(
                 {
                     "mqtt_broker": "mqtt://broker.example.com:1883",
@@ -174,66 +165,62 @@ class TestConfigGotchas(unittest.TestCase):
         try:
             cfg = Config(cfg_path)
 
-            # Известные ключи доступны через settings
+            # Known keys are available through settings
             assert cfg.settings.mqtt_broker == "mqtt://broker.example.com:1883"
             assert cfg.settings.log_level == "DEBUG"
 
-            # НЕВЕРНО: ожидать, что mqtt_broker остался в _extra
-            # ПРАВИЛЬНО: mqtt_broker удалён из _extra, только custom_key остался
-            assert "mqtt_broker" not in cfg._extra, (
-                "mqtt_broker не должен быть в _extra — он удалён как известный ключ"
-            )
-            assert "log_level" not in cfg._extra, (
-                "log_level не должен быть в _extra — он удалён как известный ключ"
-            )
-            assert "custom_key" in cfg._extra, "custom_key должен остаться в _extra"
-            print("  [OK] Известные ключи удалены из _extra (мутация in-place)")
+            # WRONG: expect mqtt_broker to remain in _extra
+            # CORRECT: mqtt_broker has been removed from _extra, only custom_key remains
+            assert (
+                "mqtt_broker" not in cfg._extra
+            ), "mqtt_broker should not be in _extra - it is removed as a known key"
+            assert (
+                "log_level" not in cfg._extra
+            ), "log_level should not be in _extra - it is removed as a known key"
+            assert "custom_key" in cfg._extra, "custom_key should remain in _extra"
+            print("  [OK] Known keys removed from _extra (in-place mutation)")
         finally:
             os.unlink(cfg_path)
 
     # ------------------------------------------------------------------
-    # 5. Неверный log_level — молчаливый откат к INFO
+    # 5. Incorrect log_level - silent rollback to INFO
     # ------------------------------------------------------------------
     def test_invalid_log_level_falls_back_to_info(self):
-        """Неверный log_level — WARNING и откат к INFO, без исключения.
+        """Invalid log_level - WARNING and fallback to INFO, without exception.
 
-        Готча: проверка case-sensitive! "info" НЕ пройдёт, "INFO" — да.
-        Также "WARN" работает, но "warn" — нет.
+        Gotcha: case-sensitive check! "info" will NOT work, "INFO" will work.
+        Also "WARN" works, but "warn" doesn't.
         """
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False
-        ) as f:
-            # НЕВЕРНО: использовать lowercase "debug"
-            # ПРАВИЛЬНО: использовать uppercase "DEBUG"
-            json.dump({"log_level": "VERBOSE"}, f)  # несуществующий уровень
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            # WRONG: use lowercase "debug"
+            # CORRECT: use uppercase "DEBUG"
+            json.dump({"log_level": "VERBOSE"}, f)  # non-existent level
             f.flush()
             cfg_path = f.name
 
         try:
             cfg = Config(cfg_path)
 
-            # Молчаливый откат к INFO
-            assert cfg.settings.log_level == "INFO", (
-                f"Ожидался откат к INFO, получили {cfg.settings.log_level!r}"
-            )
+            # Silent rollback to INFO
+            assert (
+                cfg.settings.log_level == "INFO"
+            ), f"A rollback to INFO was expected, we received {cfg.settings.log_level!r}"
             assert cfg.log_level == logging.INFO
-            print("  [OK] Неверный log_level → молчаливый откат к INFO")
+            print("  [OK] Invalid log_level → silent fallback to INFO")
         finally:
             os.unlink(cfg_path)
 
     # ------------------------------------------------------------------
-    # 6. get() с точечной нотацией: плоские из settings, вложенные из _extra
+    # 6. get() with dot notation: flat from settings, nested from _extra
     # ------------------------------------------------------------------
     def test_get_dot_notation_flat_vs_nested(self):
-        """get("mqtt_broker") — из settings; get("a.b.c") — из _extra.
+        """get("mqtt_broker") - from settings; get("a.b.c") - from _extra.
 
-        Готча: если ключ БЕЗ точки и есть в settings — берётся оттуда.
-        Если ключ С точкой — всегда из _extra (даже если часть имени
-        совпадает с известным ключом).
+        Gotcha: if the key WITHOUT a dot is in settings, it is taken from there.
+        If the key is WITH a dot, it is always from _extra (even if part of the name
+        matches the known key).
         """
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False
-        ) as f:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
             json.dump(
                 {
                     "mqtt_broker": "mqtt://from-file:1883",
@@ -247,34 +234,32 @@ class TestConfigGotchas(unittest.TestCase):
         try:
             cfg = Config(cfg_path)
 
-            # Плоский ключ — из settings
+            # Flat key - from settings
             assert cfg.get("mqtt_broker") == "mqtt://from-file:1883"
 
-            # Вложенный ключ — из _extra (НЕ из settings!)
-            # "mqtt.broker" ищется в _extra как nested dict
-            assert cfg.get("mqtt.broker") == "mqtt://nested:1883", (
-                "mqtt.broker должен искаться в _extra как вложенный ключ"
-            )
+            # The nested key is from _extra (NOT from settings!)
+            # "mqtt.broker" is looked up in _extra as a nested dict
+            assert (
+                cfg.get("mqtt.broker") == "mqtt://nested:1883"
+            ), "mqtt.broker should be looked up in _extra as a subkey"
 
-            # Если ключа нет в _extra — возвращается default
+            # If the key is not in _extra, default is returned
             assert cfg.get("nonexistent.key", "fallback") == "fallback"
-            print("  [OK] get(): плоские из settings, вложенные из _extra")
+            print("  [OK] get(): flat from settings, nested from _extra")
         finally:
             os.unlink(cfg_path)
 
     # ------------------------------------------------------------------
-    # 7. Boolean-кастинг: только "true", "1", "yes", "on"
+    # 7. Boolean casting: only "true", "1", "yes", "on"
     # ------------------------------------------------------------------
     def test_boolean_casting(self):
-        """Boolean-кастинг распознаёт только "true", "1", "yes", "on".
+        """Boolean casting only recognizes "true", "1", "yes", "on".
 
-        Готча: "True", "TRUE", "YES" работают (case-insensitive), но
-        "y", "t", "enabled" — нет (возвращают False). Пустая строка — False.
-        Числовые значения (не строки) проходят через bool() напрямую.
+        Gotcha: "True", "TRUE", "YES" work (case-insensitive), but
+        "y", "t", "enabled" - no (return False). Empty string - False.
+        Numeric values ​​(not strings) are passed through bool() directly.
         """
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False
-        ) as f:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
             json.dump(
                 {
                     "flag_true": "true",
@@ -299,33 +284,39 @@ class TestConfigGotchas(unittest.TestCase):
         try:
             cfg = Config(cfg_path)
 
-            # ПРАВИЛЬНО: эти значения → True
+            # CORRECT: these values -> True
             for key in ("flag_true", "flag_1", "flag_yes", "flag_on", "flag_True", "flag_YES"):
                 result = cfg.get(key, cast=bool)
-                assert result is True, f"{key} должен быть True, получили {result!r}"
+                assert result is True, f"{key} must be True, we got {result!r}"
 
-            # НЕВЕРНО: ожидать, что "y" или "enabled" → True
-            # ПРАВИЛЬНО: они → False (не в списке распознаваемых)
-            for key in ("flag_false", "flag_0", "flag_no", "flag_off", "flag_empty", "flag_y", "flag_enabled"):
+            # FALSE: expect "y" or "enabled" -> True
+            # CORRECT: they → False (not in the list of recognized ones)
+            for key in (
+                "flag_false",
+                "flag_0",
+                "flag_no",
+                "flag_off",
+                "flag_empty",
+                "flag_y",
+                "flag_enabled",
+            ):
                 result = cfg.get(key, cast=bool)
-                assert result is False, f"{key} должен быть False, получили {result!r}"
+                assert result is False, f"{key} should be False, we got {result!r}"
 
-            print("  [OK] Boolean-кастинг: только true/1/yes/on (case-insensitive)")
+            print("  [OK] Boolean casting: only true/1/yes/on (case-insensitive)")
         finally:
             os.unlink(cfg_path)
 
     # ------------------------------------------------------------------
-    # 8. Ошибка каста — default с WARNING
+    # 8. Casting error - default with WARNING
     # ------------------------------------------------------------------
     def test_cast_failure_returns_default(self):
-        """Ошибка каста возвращает default с WARNING, без исключения.
+        """The cast error returns default with WARNING, without exception.
 
-        Готча: int("abc") не выбрасывает исключение наружу — вы получаете
-        default и можете не заметить проблему.
+        Gotcha: int("abc") does not raise an exception - you get
+        default and you may not notice the problem.
         """
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False
-        ) as f:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
             json.dump({"port": "not_a_number"}, f)
             f.flush()
             cfg_path = f.name
@@ -333,132 +324,128 @@ class TestConfigGotchas(unittest.TestCase):
         try:
             cfg = Config(cfg_path)
 
-            # НЕВЕРНО: ожидать ValueError
+            # WRONG: Expect ValueError
             # with self.assertRaises(ValueError):
             #     cfg.get("port", cast=int)
 
-            # ПРАВИЛЬНО: возвращается default, ошибка логируется
+            # CORRECT: default is returned, the error is logged
             result = cfg.get("port", default=1883, cast=int)
-            assert result == 1883, f"Ожидался default=1883, получили {result!r}"
-            print("  [OK] Ошибка каста → default + WARNING (без исключения)")
+            assert result == 1883, f"Expected default=1883, received {result!r}"
+            print("  [OK] Casting error → default + WARNING (no exception)")
         finally:
             os.unlink(cfg_path)
 
     # ------------------------------------------------------------------
-    # 9. Env-префикс: case-insensitive match, case-sensitive strip
+    # 9. Env prefix: case-insensitive match, case-sensitive strip
     # ------------------------------------------------------------------
     def test_env_prefix_case_insensitive_match_case_sensitive_strip(self):
-        """Префикс Kamio_ сопоставляется case-insensitive, но срезается
-        по фиксированной длине (len("Kamio_") = 6).
+        """The Kamio_ prefix matches case-insensitive, but is stripped
+        by fixed length (len("Kamio_") = 6).
 
-        Готча: на Windows env-переменные нечувствительны к регистру, но
-        Python получает их в исходном виде. KAMIO_MQTT_BROKER → срезается
-        как "MQTT_BROKER" → lower → "mqtt_broker". Но Kamio_mqtt_broker
-        (смешанный регистр) → срезается как "mqtt_broker" → lower → "mqtt_broker".
-        Проблема: если env-переменная названа KAMIO_mqtt_broker, срез
-        даёт "mqtt_broker" → lower → "mqtt_broker" — работает. Но если
-        переменная названа Kamio_MQTT_BROKER, срез даёт "MQTT_BROKER"
-        → lower → "mqtt_broker" — тоже работает. Баг в том, что срез
-        всегда по длине "Kamio_" (6 символов), и если переменная имеет
-        префикс в другом регистре, длина та же, так что фактически работает.
+        Gotcha: On Windows env variables are case insensitive, but
+        Python receives them as is. KAMIO_MQTT_BROKER → cut off
+        like "MQTT_BROKER" → lower → "mqtt_broker". But Kamio_mqtt_broker
+        (mixed case) → truncated as "mqtt_broker" → lower → "mqtt_broker".
+        Problem: If the env variable is named KAMIO_mqtt_broker, the slice
+        gives "mqtt_broker" → lower → "mqtt_broker" - it works. But if
+        the variable is named Kamio_MQTT_BROKER, the slice gives "MQTT_BROKER"
+        → lower → "mqtt_broker" - also works. The bug is that the cut
+        always the length of "Kamio_" (6 characters), and if the variable has
+        the prefix is in a different case, the length is the same, so it actually works.
         """
-        # Устанавливаем env в UPPERCASE (как это делает Windows)
+        # Set env to UPPERCASE (as Windows does)
         os.environ["KAMIO_MQTT_BROKER"] = "mqtt://from-env:1883"
 
-        cfg = Config()  # без файла
+        cfg = Config()  # without file
 
-        # ПРАВИЛЬНО: KAMIO_ сопоставляется с Kamio_ (case-insensitive)
-        assert cfg.mqtt_broker == "mqtt://from-env:1883", (
-            f"Ожидался broker из env, получили {cfg.mqtt_broker!r}"
-        )
-        print("  [OK] Env-префикс: case-insensitive сопоставление работает")
+        # CORRECT: KAMIO_ maps to Kamio_ (case-insensitive)
+        assert (
+            cfg.mqtt_broker == "mqtt://from-env:1883"
+        ), f"Expected broker from env, received {cfg.mqtt_broker!r}"
+        print("  [OK] Env-prefix: case-insensitive mapping works")
 
     def test_env_prefix_lowercase_also_works(self):
-        """Нижний регистр префикса тоже работает (case-insensitive match)."""
+        """Lowercase prefix also works (case-insensitive match)."""
         os.environ["kamio_mqtt_broker"] = "mqtt://lowercase-env:1883"
 
         cfg = Config()
         assert cfg.mqtt_broker == "mqtt://lowercase-env:1883"
-        print("  [OK] Lowercase префикс kamio_ тоже сопоставляется")
+        print("  [OK] Lowercase prefix kamio_ is also matched")
 
     # ------------------------------------------------------------------
-    # 10. Двойное подчёркивание → точка (но тройное — неочевидно)
+    # 10. Double underscore → period (but triple underscore is not obvious)
     # ------------------------------------------------------------------
     def test_double_underscore_to_dot_conversion(self):
-        """Двойное подчёркивание в env-имени → точка в конфиг-ключе.
+        """Double underscore in the env name → dot in the config key.
 
-        Готча: replace("__", ".") заменяет ВСЕ двойные подчёркивания.
-        "a__b" → "a.b" (ожидаемо), но "a___b" → "a.b" (тройное = "__" + "_b"
-        → "a" + "." + "_b" → нет, replace заменяет первое "__" → "a._b").
-        На самом деле str.replace("__", ".") заменяет все непересекающиеся
-        "__" слева направо: "a___b" → "a" + replace("___b") → "a" + "." + "_b"
-        = "a._b". Но это lower()'ed → "a._b".
+        Gotcha: replace("__", ".") replaces ALL double underscores.
+        "a__b" → "a.b" (expected), but "a___b" → "a.b" (ternary = "__" + "_b"
+        → "a" + "." + "_b" → no, replace replaces the first "__" → "a._b").
+        In fact, str.replace("__", ".") replaces all disjoint
+        "__" from left to right: "a___b" → "a" + replace("___b") → "a" + "." + "_b"
+        = "a._b". But this is lower()'ed → "a._b".
         """
-        # Двойное подчёркивание → точка
+        # Double underscore → period
         os.environ["KAMIO_MQTT__TLS__CAFILE"] = "/path/to/ca.pem"
 
         cfg = Config()
-        # ПРАВИЛЬНО: mqtt.tls.cafile ищется во вложенном dict
+        # CORRECT: mqtt.tls.cafile is looked up in a nested dict
         result = cfg.get("mqtt.tls.cafile")
-        assert result == "/path/to/ca.pem", f"Ожидался путь из env, получили {result!r}"
-        print("  [OK] Двойное __ → точка: mqtt.tls.cafile работает")
+        assert result == "/path/to/ca.pem", f"Expected path from env, received {result!r}"
+        print("  [OK] Double __ → dot: mqtt.tls.cafile works")
 
     def test_triple_underscore_behavior(self):
-        """Тройное подчёркивание: "a___b" → "a._b" (не "a.b").
+        """Triple underscore: "a___b" → "a._b" (not "a.b").
 
-        Готча: replace("__", ".") обрабатывает слева направо:
+        Gotcha: replace("__", ".") processes from left to right:
         "a___b" → "a" + "." + "_b" = "a._b"
-        Это может быть неожиданным, если вы ожидали "a.b".
+        This may be unexpected if you were expecting "a.b".
         """
         os.environ["KAMIO_A___B"] = "triple_value"
 
         cfg = Config()
-        # НЕВЕРНО: ожидать get("a.b") == "triple_value"
-        # ПРАВИЛЬНО: ключ преобразован в "a._b"
+        # WRONG: expect get("a.b") == "triple_value"
+        # CORRECT: key converted to "a._b"
         result = cfg.get("a._b")
-        assert result == "triple_value", (
-            f"Ожидался 'triple_value' по ключу 'a._b', получили {result!r}"
-        )
+        assert (
+            result == "triple_value"
+        ), f"Expected 'triple_value' for key 'a._b', received {result!r}"
 
-        # И "a.b" НЕ содержит это значение
-        assert cfg.get("a.b") is None, "a.b не должен содержать значение из a___b"
-        print("  [OK] Тройное ___ → 'a._b' (не 'a.b') — неочевидное поведение")
+        # And "a.b" does NOT contain this value
+        assert cfg.get("a.b") is None, "a.b must not contain the value from a___b"
+        print("  [OK] Triple ___ → 'a._b' (not 'a.b') - non-obvious behavior")
 
     # ------------------------------------------------------------------
-    # 11. Приоритет: env > file > default
+    # 11. Precedence: env > file > default
     # ------------------------------------------------------------------
     def test_priority_env_over_file_over_default(self):
-        """Приоритет значений: env > file > default.
+        """Value precedence: env > file > default.
 
-        Готча: env-переменные накладываются ПОВЕРХ файловых значений.
-        Даже если файл задаёт значение, env его перезапишет.
+        Gotcha: env variables are layered ON TOP of file values.
+        Even if the file specifies a value, env will overwrite it.
         """
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False
-        ) as f:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
             json.dump({"mqtt_broker": "mqtt://from-file:1883"}, f)
             f.flush()
             cfg_path = f.name
 
         try:
-            # Env перезаписывает файл
+            # Env overwrites the file
             os.environ["KAMIO_MQTT_BROKER"] = "mqtt://from-env:1883"
 
             cfg = Config(cfg_path)
 
-            # ПРАВИЛЬНО: env имеет высший приоритет
-            assert cfg.mqtt_broker == "mqtt://from-env:1883", (
-                f"Ожидался broker из env (приоритет), получили {cfg.mqtt_broker!r}"
-            )
-            print("  [OK] Приоритет: env > file > default")
+            # CORRECT: env has highest priority
+            assert (
+                cfg.mqtt_broker == "mqtt://from-env:1883"
+            ), f"Expected broker from env (priority), received {cfg.mqtt_broker!r}"
+            print("  [OK] Precedence: env > file > default")
         finally:
             os.unlink(cfg_path)
 
     def test_priority_file_over_default(self):
-        """Файл имеет приоритет над дефолтом (когда нет env)."""
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False
-        ) as f:
+        """The file takes precedence over default (when there is no env)."""
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
             json.dump({"mqtt_broker": "mqtt://from-file:1883"}, f)
             f.flush()
             cfg_path = f.name
@@ -466,23 +453,21 @@ class TestConfigGotchas(unittest.TestCase):
         try:
             cfg = Config(cfg_path)
             assert cfg.mqtt_broker == "mqtt://from-file:1883"
-            print("  [OK] Приоритет: file > default (без env)")
+            print("  [OK] Precedence: file > default (no env)")
         finally:
             os.unlink(cfg_path)
 
     # ------------------------------------------------------------------
-    # 12. _get_nested возвращает None для отсутствующего ключа
+    # 12. _get_nested returns None for a missing key
     # ------------------------------------------------------------------
     def test_get_nested_returns_none_indistinguishable(self):
-        """_get_nested возвращает None как для отсутствующего ключа,
-        так и для ключа со значением None — они неотличимы.
+        """_get_nested returns None as for a missing key,
+        and for a key with the value None - they are indistinguishable.
 
-        Готча: get("missing.key") и get("key.with_none_value") оба
-        возвращают None. Используйте default= для различения.
+        Gotcha: get("missing.key") and get("key.with_none_value") both
+        return None. Use default= to differentiate.
         """
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False
-        ) as f:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
             json.dump(
                 {
                     "existing": {"sub": None},
@@ -496,180 +481,170 @@ class TestConfigGotchas(unittest.TestCase):
         try:
             cfg = Config(cfg_path)
 
-            # Существующий ключ со значением None
+            # Existing key with value None
             result1 = cfg.get("existing.sub")
-            # Несуществующий ключ
+            # Non-existent key
             result2 = cfg.get("existing.nonexistent")
 
-            # Оба возвращают None — неотличимы!
-            assert result1 is None, f"existing.sub должен быть None, получили {result1!r}"
-            assert result2 is None, f"existing.nonexistent тоже None, получили {result2!r}"
+            # Both return None - indistinguishable!
+            assert result1 is None, f"existing.sub must be None, got {result1!r}"
+            assert result2 is None, f"existing.nonexistent is also None, got {result2!r}"
 
-            # ПРАВИЛЬНО: используйте default для различения
-            # Но даже default не помогает, если значение реально None!
-            # get() проверяет: if value is None: value = default
-            # Так что если значение None, вы получите default.
-            assert cfg.get("existing.sub", "fallback") == "fallback", (
-                "None-значение заменяется на default — нельзя отличить от отсутствия"
-            )
-            print("  [OK] _get_nested: None для отсутствующего и для None-значения неотличимы")
+            # CORRECT: Use default to differentiate
+            # But even default doesn’t help if the value is really None!
+            # get() checks: if value is None: value = default
+            # So if the value is None you will get default.
+            assert (
+                cfg.get("existing.sub", "fallback") == "fallback"
+            ), "None value is replaced by default - cannot be distinguished from absence"
+            print("  [OK] _get_nested: None for missing and for None values are indistinguishable")
         finally:
             os.unlink(cfg_path)
 
     # ------------------------------------------------------------------
-    # 13. _set_nested перезаписывает промежуточные не-dict ключи
+    # 13. _set_nested overwrites intermediate non-dict keys
     # ------------------------------------------------------------------
     def test_set_nested_overwrites_non_dict_intermediate(self):
-        """_set_nested перезаписывает промежуточные ключи, если они не dict.
+        """_set_nested overwrites intermediate keys if they are not a dict.
 
-        Готча: если "a" уже имеет скалярное значение (не dict), и вы
-        устанавливаете "a.b", то "a" будет заменён на пустой dict {},
-        уничтожая исходное значение.
+        Gotcha: If "a" already has a scalar value (not a dict) and you
+        set "a.b", then "a" will be replaced with an empty dict {},
+        destroying the original value.
         """
         data = {"a": "scalar_value"}
 
-        # ПРАВИЛЬНО: _set_nested перезаписывает "a" (строку) на dict
+        # CORRECT: _set_nested rewrites "a" (string) to dict
         Config._set_nested(data, "a.b", "new_value")
 
-        assert data["a"] == {"b": "new_value"}, (
-            f"Ожидалось {{'b': 'new_value'}}, получили {data['a']!r}"
-        )
-        # Исходное скалярное значение "scalar_value" потеряно!
-        assert "scalar_value" not in str(data), "Скалярное значение должно быть потеряно"
-        print("  [OK] _set_nested перезаписывает не-dict промежуточные ключи")
+        assert data["a"] == {
+            "b": "new_value"
+        }, f"Expected {{'b': 'new_value'}}, received {data['a']!r}"
+        # The original scalar value "scalar_value" is lost!
+        assert "scalar_value" not in str(data), "Scalar value must be lost"
+        print("  [OK] _set_nested overwrites non-dict intermediate keys")
 
     # ------------------------------------------------------------------
-    # 14. Валидация broker: только тип (str), не формат URL
+    # 14. Broker validation: type (str) only, not URL format
     # ------------------------------------------------------------------
     def test_broker_validation_only_type_not_format(self):
-        """Валидация mqtt_broker проверяет только isinstance(str),
-        не формат URL.
+        """Validation mqtt_broker only checks isinstance(str),
+        not a URL format.
 
-        Готча: "not_a_url" пройдёт валидацию. "123" (int) — нет.
-        Пустая строка пройдёт (она str).
+        Gotcha: "not_a_url" will pass validation. "123" (int) - no.
+        An empty string will pass (it's str).
         """
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False
-        ) as f:
-            # НЕВЕРНО: предполагать, что невалидный URL будет отклонён
-            # ПРАВИЛЬНО: любая строка проходит валидацию
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            # WRONG: assume that an invalid URL will be rejected
+            # CORRECT: any string passes validation
             json.dump({"mqtt_broker": "not_a_valid_url_at_all"}, f)
             f.flush()
             cfg_path = f.name
 
         try:
             cfg = Config(cfg_path)
-            assert cfg.mqtt_broker == "not_a_valid_url_at_all", (
-                "Любая строка проходит валидацию broker — формат не проверяется"
-            )
-            print("  [OK] Broker: проверяется только тип (str), не формат URL")
+            assert (
+                cfg.mqtt_broker == "not_a_valid_url_at_all"
+            ), "Any string passes broker validation - the format is not checked"
+            print("  [OK] Broker: only type (str) is checked, not URL format")
         finally:
             os.unlink(cfg_path)
 
     def test_broker_non_string_falls_back_to_default(self):
-        """Нестроковый broker → WARNING + откат к дефолту."""
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False
-        ) as f:
-            json.dump({"mqtt_broker": 12345}, f)  # int, не str
+        """Non-string broker → WARNING + rollback to default."""
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            json.dump({"mqtt_broker": 12345}, f)  # int, not str
             f.flush()
             cfg_path = f.name
 
         try:
             cfg = Config(cfg_path)
-            # Откат к дефолту, т.к. 12345 — не строка
-            assert cfg.mqtt_broker == Settings.mqtt_broker, (
-                f"Нестроковый broker → дефолт, получили {cfg.mqtt_broker!r}"
-            )
-            print("  [OK] Нестроковый broker → откат к дефолту")
+            # Rollback to default, because 12345 is not a string
+            assert (
+                cfg.mqtt_broker == Settings.mqtt_broker
+            ), f"Non-string broker → default, received {cfg.mqtt_broker!r}"
+            print("  [OK] Non-string broker → rollback to default")
         finally:
             os.unlink(cfg_path)
 
     # ------------------------------------------------------------------
-    # 15. Валидация log_level: case-sensitive
+    # 15. Log_level validation: case-sensitive
     # ------------------------------------------------------------------
     def test_log_level_case_sensitive(self):
-        """Валидация log_level — case-sensitive: "info" НЕ пройдёт.
+        """Validation log_level - case-sensitive: "info" will NOT pass.
 
-        Готча: _validate_settings делает .upper() перед проверкой, так
-        что "info" → "INFO" и проходит. Но это происходит в
-        _validate_settings, а не в _LOG_LEVEL_NAMES напрямую.
+        Gotcha: _validate_settings does .upper() before checking, like this
+        that "info" → "INFO" goes through. But this happens in
+        _validate_settings rather than in _LOG_LEVEL_NAMES directly.
 
-        На самом деле, посмотрим на код:
+        In fact, let's look at the code:
           level = str(kwargs.get("log_level", Settings.log_level)).upper()
           if level not in _LOG_LEVEL_NAMES:
-              ... fallback to INFO
+              ...fallback to INFO
 
-        Так что .upper() применяется ВСЕГДА — "info" → "INFO" → проходит!
-        Но это означает, что в settings хранится UPPERCASE версия.
+        So .upper() ALWAYS applies - "info" → "INFO" → passes!
+        But this means that the UPPERCASE version is stored in settings.
         """
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False
-        ) as f:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
             json.dump({"log_level": "debug"}, f)  # lowercase
             f.flush()
             cfg_path = f.name
 
         try:
             cfg = Config(cfg_path)
-            # .upper() применяется в _validate_settings, так что "debug" → "DEBUG"
-            assert cfg.settings.log_level == "DEBUG", (
-                f"Ожидался 'DEBUG' (после .upper()), получили {cfg.settings.log_level!r}"
-            )
+            # .upper() is applied in _validate_settings, so "debug" -> "DEBUG"
+            assert (
+                cfg.settings.log_level == "DEBUG"
+            ), f"Expected 'DEBUG' (after .upper()), got {cfg.settings.log_level!r}"
             assert cfg.log_level == logging.DEBUG
-            print("  [OK] log_level: .upper() применяется → 'debug' работает как 'DEBUG'")
+            print("  [OK] log_level: .upper() is applied → 'debug' works like 'DEBUG'")
         finally:
             os.unlink(cfg_path)
 
     def test_log_level_truly_invalid_falls_back(self):
-        """Совершенно несуществующий уровень → откат к INFO."""
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False
-        ) as f:
-            json.dump({"log_level": "TRACE"}, f)  # нет такого уровня
+        """Completely non-existent level → rollback to INFO."""
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            json.dump({"log_level": "TRACE"}, f)  # no such level
             f.flush()
             cfg_path = f.name
 
         try:
             cfg = Config(cfg_path)
-            assert cfg.settings.log_level == "INFO", (
-                f"TRACE не существует → откат к INFO, получили {cfg.settings.log_level!r}"
-            )
-            print("  [OK] Несуществующий уровень (TRACE) → откат к INFO")
+            assert (
+                cfg.settings.log_level == "INFO"
+            ), f"TRACE does not exist → rollback to INFO, received {cfg.settings.log_level!r}"
+            print("  [OK] Non-existent level (TRACE) → fall back to INFO")
         finally:
             os.unlink(cfg_path)
 
     # ------------------------------------------------------------------
-    # Дополнительно: env-переменная с None-кастом
+    # Additionally: env variable with None cast
     # ------------------------------------------------------------------
     def test_env_var_with_cast_none_returns_default(self):
-        """Если значение None и указан cast — возвращается default.
+        """If the value is None and cast is specified, default is returned.
 
-        Готча: get() проверяет: if value is None: return default
-        ДО применения cast. Так что None никогда не доходит до cast.
+        Gotcha: get() checks: if value is None: return default
+        BEFORE using cast. So None never gets to cast.
         """
         os.environ["KAMIO_MQTT_BROKER"] = "mqtt://test:1883"
 
         cfg = Config()
-        # mqtt_broker существует в settings — не None
-        # Но продемонстрируем поведение с отсутствующим ключом
+        # mqtt_broker exists in settings - not None
+        # But let's demonstrate behavior with a missing key
         result = cfg.get("totally_missing", default="fallback", cast=int)
-        assert result == "fallback", (
-            f"Отсутствующий ключ → default (до cast), получили {result!r}"
-        )
-        print("  [OK] None-значение → default возвращается ДО применения cast")
+        assert result == "fallback", f"Missing key → default (before cast), received {result!r}"
+        print("  [OK] None value → default is returned BEFORE cast is applied")
 
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("ДЕМО: Подводные камни конфигурации Kamio (Config)")
+    print("DEMO: Pitfalls of Kamio configuration (Config)")
     print("=" * 70)
     print()
 
-    # Запускаем через unittest для удобства
+    # We run it through unittest for convenience
     unittest.main(verbosity=2, exit=False)
 
     print()
     print("=" * 70)
-    print("ВСЕ ТЕСТЫ ЗАВЕРШЕНЫ — проверьте вывод выше на наличие [OK]")
+    print("ALL TESTS COMPLETE - check the output above for [OK]")
     print("=" * 70)

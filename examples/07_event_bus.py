@@ -1,23 +1,24 @@
 """
-07 — Event Bus (событийная шина)
+07 - Event Bus
 ================================
 
-Демонстрирует систему событийной шины Kamio:
-    - app.subscribe_event() с filter_fn и priority
-    - app.publish_event() для кастомных событий
-    - Встроенные события: device_state_changed, device_command_executed,
+Demonstrates the Kamio event bus system:
+    - app.subscribe_event() with filter_fn and priority
+    - app.publish_event() for custom events
+    - Built-in events: device_state_changed, device_command_executed,
       app_start, app_stop
-    - Кастомные типы событий
+    - Custom event types
     - unsubscribe_event
-    - Несколько подписчиков с разными приоритетами
-    - Примеры filter_fn
+    - Multiple subscribers with different priorities
+    - Examples filter_fn
 
-Запуск::
+Run::
     python examples/07_event_bus.py
 
-Предварительно запустите MQTT-брокер на localhost:1883
-(например, ``docker run -p 1883:1883 eclipse-mosquitto``).
+Pre-start MQTT broker on localhost:1883
+(e.g. ``docker run -p 1883:1883 eclipse-mosquitto``).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -26,7 +27,7 @@ from typing import Any, Dict
 
 from kamio import KamioApp, Device, command, state
 
-# Настройка логирования — выводим все сообщения от фреймворка и примера
+# Setting up logging - displaying all messages from the framework and example
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
@@ -35,47 +36,49 @@ logger = logging.getLogger("event_bus_demo")
 
 
 # =====================================================================
-# Устройство для демонстрации встроенных событий
+# Device for demonstrating built-in events
 # =====================================================================
 
-class SmartSocket(Device):
-    """Умная розетка с вкл/выкл и счётчиком энергии."""
 
-    power: bool = state(default=False, writable=True, description="Питание розетки")
-    energy_kwh: float = state(default=0.0, writable=False, description="Накопленная энергия")
+class SmartSocket(Device):
+    """Smart socket with on/off and energy meter."""
+
+    power: bool = state(default=False, writable=True, description="Power socket")
+    energy_kwh: float = state(default=0.0, writable=False, description="Accumulated Energy")
 
     @command
     async def toggle(self):
-        """Переключить питание розетки."""
+        """Switch the power supply to the outlet."""
         await self.power.set(not self.power.get())
         return {"power": self.power.get()}
 
     @command
     async def reset_energy(self):
-        """Сбросить счётчик энергии."""
+        """Reset energy meter."""
         await self.energy_kwh.set(0.0)
         return {"energy_kwh": self.energy_kwh.get()}
 
 
 # =====================================================================
-# Подписчики на встроенные события
+# Subscribers to built-in events
 # =====================================================================
 #
-# Каждый подписчик получает КОНВЕРТ события:
-#     {"type": <тип события>, "ts": <datetime публикации UTC>,
+# Each subscriber receives an ENVELOPE of the event:
+#     {"type": <event type>, "ts": <datetime of publication UTC>,
 #      "data": <payload dict>}
-# Полезная нагрузка всегда лежит в env["data"]; env["ts"] — автоматическая
-# метка времени EventBus.  filter_fn, наоборот, видит только payload.
+# The payload always lies in env["data"]; env["ts"] - automatic
+# EventBus timestamp.  filter_fn, on the contrary, sees only payload.
+
 
 def on_state_changed(env: Dict[str, Any]) -> None:
-    """Синхронный подписчик на device_state_changed.
+    """Synchronous subscriber to device_state_changed.
 
-    Событие публикуется автоматически при изменении любого state-поля.
-    Структура env["data"]:
-        - device_id:  ID устройства
-        - field:       имя изменённого поля
-        - old_value:   предыдущее значение
-        - new_value:   новое значение
+    The event is published automatically when any state field changes.
+    Structure env["data"]:
+        - device_id: Device ID
+        - field: name of the modified field
+        - old_value: previous value
+        - new_value: new value
     """
     data = env["data"]
     logger.info(
@@ -85,14 +88,14 @@ def on_state_changed(env: Dict[str, Any]) -> None:
 
 
 async def on_command_executed(env: Dict[str, Any]) -> None:
-    """Асинхронный подписчик на device_command_executed.
+    """Asynchronous subscriber to device_command_executed.
 
-    Событие публикуется автоматически после выполнения любой команды.
-    Структура env["data"]:
-        - device_id:  ID устройства
-        - command:    имя команды
-        - params:     параметры вызова
-        - result:     результат выполнения
+    The event is published automatically after any commands are executed.
+    Structure env["data"]:
+        - device_id: Device ID
+        - command: name commands
+        - params: call parameters
+        - result: execution result
     """
     data = env["data"]
     logger.info(
@@ -102,186 +105,199 @@ async def on_command_executed(env: Dict[str, Any]) -> None:
 
 
 def on_app_start(data: Dict[str, Any]) -> None:
-    """Подписчик на встроенное событие app_start (публикуется при запуске)."""
-    logger.info("[app_start] Приложение запущено")
+    """Subscriber to the built-in app_start event (published on startup)."""
+    logger.info("[app_start] Application started")
 
 
 def on_app_stop(data: Dict[str, Any]) -> None:
-    """Подписчик на встроенное событие app_stop (публикуется при остановке)."""
-    logger.info("[app_stop] Приложение остановлено")
+    """Subscriber to the built-in app_stop event (published when stopped)."""
+    logger.info("[app_stop] Application stopped")
 
 
 # =====================================================================
-# Кастомные события и подписчики с приоритетами
+# Custom events and subscribers with priorities
 # =====================================================================
 
-# Кастомное событие: тревога энергопотребления
+# Custom event: power consumption alarm
 ENERGY_ALERT_EVENT = "energy_alert"
 
 
 async def high_priority_logger(env: Dict[str, Any]) -> None:
-    """Подписчик с высоким приоритетом (priority=10) — выполнится первым.
+    """Subscriber with high priority (priority=10) - will be executed first.
 
-    В EventBus подписчики с бОльшим значением priority выполняются раньше.
-    Это полезно для критичных обработчиков (логирование, аудит), которые
-    должны получить событие до остальных.
+    In EventBus, subscribers with a higher priority value are executed earlier.
+    This is useful for critical processors (logging, auditing) that
+    must receive the event before the others.
     """
     logger.warning(f"[priority=10] ENERGY ALERT: {env['data']}")
 
 
 async def medium_priority_handler(env: Dict[str, Any]) -> None:
-    """Подписчик со средним приоритетом (priority=5)."""
-    logger.info(f"[priority=5] Обработка тревоги: device={env['data'].get('device_id')}")
+    """Subscriber with medium priority (priority=5)."""
+    logger.info(f"[priority=5] Alarm handling: device={env['data'].get('device_id')}")
 
 
 async def low_priority_notifier(env: Dict[str, Any]) -> None:
-    """Подписчик с низким приоритетом (priority=0, по умолчанию).
+    """Low priority subscriber (priority=0, default).
 
-    Выполнится последним — подходит для уведомлений, которые не зависят
-    от других обработчиков.
+    Will be executed last - suitable for notifications that do not depend on
+    from other handlers.
     """
-    logger.info(f"[priority=0] Уведомление: {env['data'].get('message', 'нет сообщения')}")
+    logger.info(f"[priority=0] Notification: {env['data'].get('message', 'no message')}")
 
 
 # =====================================================================
-# Пример filter_fn — фильтрация событий перед доставкой подписчику
+# Example filter_fn - filtering events before delivery to the subscriber
 # =====================================================================
+
 
 def filter_power_only(data: Dict[str, Any]) -> bool:
-    """Пропустить только события изменения поля 'power'.
+    """Skip only 'power' field change events.
 
-    filter_fn — это предикат (data) -> bool.
-    Если возвращает False, callback не вызывается.
-    Это позволяет одному подписчику реагировать только на релевантные
-    события, не создавая отдельный подписчик для каждого поля.
+    filter_fn is the predicate (data) -> bool.
+    If it returns False, the callback is not called.
+    This allows one subscriber to only respond to relevant ones.
+    events without creating a separate subscriber for each field.
     """
     return data.get("field") == "power"
 
 
 def filter_energy_only(data: Dict[str, Any]) -> bool:
-    """Пропустить только события изменения поля 'energy_kwh'."""
+    """Skip only 'energy_kwh' field change events."""
     return data.get("field") == "energy_kwh"
 
 
 def on_power_change(env: Dict[str, Any]) -> None:
-    """Подписчик, получающий только изменения поля 'power' (через filter_fn)."""
+    """A subscriber that only receives changes to the 'power' field (via filter_fn)."""
     data = env["data"]
-    logger.info(f"[filtered:power] Розетка {data['device_id']} -> {'ON' if data['new_value'] else 'OFF'}")
+    logger.info(
+        f"[filtered:power] Socket {data['device_id']} -> {'ON' if data['new_value'] else 'OFF'}"
+    )
 
 
 def on_energy_change(env: Dict[str, Any]) -> None:
-    """Подписчик, получающий только изменения поля 'energy_kwh' (через filter_fn)."""
+    """A subscriber that only receives changes to the 'energy_kwh' field (via filter_fn)."""
     data = env["data"]
-    logger.info(f"[filtered:energy] Энергия {data['device_id']} = {data['new_value']} kWh")
+    logger.info(f"[filtered:energy] Energy {data['device_id']} = {data['new_value']} kWh")
 
 
 # =====================================================================
-# Демонстрация unsubscribe_event
+# Demonstration of unsubscribe_event
 # =====================================================================
+
 
 def temporary_subscriber(env: Dict[str, Any]) -> None:
-    """Временный подписчик, который будет отписан через unsubscribe_event."""
-    logger.info(f"[temporary] Это сообщение больше не появится после отписки: {env['data']}")
+    """A temporary subscriber who will be unsubscribed via unsubscribe_event."""
+    logger.info(
+        f"[temporary] This message will no longer appear after unsubscribing: {env['data']}"
+    )
 
 
 # =====================================================================
-# Главный цикл
+# Main loop
 # =====================================================================
+
 
 async def main():
     app = KamioApp(mqtt_broker="mqtt://localhost:1883", client_id="event_bus_demo")
 
-    # --- Подписка на встроенные события ---
+    # --- Subscribe to built-in events ---
 
-    # device_state_changed: публикуется при изменении любого state-поля
+    # device_state_changed: published when any state field changes
     app.subscribe_event("device_state_changed", on_state_changed)
 
-    # device_command_executed: публикуется после выполнения команды
+    # device_command_executed: published after commands are executed
     app.subscribe_event("device_command_executed", on_command_executed)
 
-    # app_start / app_stop: публикуются при запуске и остановке приложения
+    # app_start/app_stop: Published when the app starts and stops
     app.subscribe_event("app_start", on_app_start)
     app.subscribe_event("app_stop", on_app_stop)
 
-    # --- Подписка с filter_fn — фильтрация по конкретному полю ---
+    # --- Subscription with filter_fn - filtering by specific field ---
 
-    # on_power_change получит только события, где field == "power"
+    # on_power_change will only receive events where field == "power"
     app.subscribe_event(
         "device_state_changed",
         on_power_change,
         filter_fn=filter_power_only,
     )
 
-    # on_energy_change получит только события, где field == "energy_kwh"
+    # on_energy_change will only receive events where field == "energy_kwh"
     app.subscribe_event(
         "device_state_changed",
         on_energy_change,
         filter_fn=filter_energy_only,
     )
 
-    # --- Подписка на кастомное событие с разными приоритетами ---
+    # --- Subscribe to a custom event with different priorities ---
 
-    # priority=10 — выполнится первым (высший приоритет)
+    # priority=10 - will be executed first (highest priority)
     app.subscribe_event(ENERGY_ALERT_EVENT, high_priority_logger, priority=10)
 
-    # priority=5 — выполнится вторым
+    # priority=5 - will be executed second
     app.subscribe_event(ENERGY_ALERT_EVENT, medium_priority_handler, priority=5)
 
-    # priority=0 (по умолчанию) — выполнится последним
+    # priority=0 (default) - will be executed last
     app.subscribe_event(ENERGY_ALERT_EVENT, low_priority_notifier)
 
-    # --- Временный подписчик для демонстрации unsubscribe_event ---
+    # --- Temporary subscriber for demonstration unsubscribe_event ---
     app.subscribe_event(ENERGY_ALERT_EVENT, temporary_subscriber)
 
-    # --- Регистрация и запуск ---
+    # --- Registration and startup ---
     app.register(SmartSocket)
     await app.start()
 
-    # Создаём устройство
+    # Creating a device
     socket = await app.add_device("living_room_socket", SmartSocket)
 
-    logger.info("=== Демонстрация встроенных событий ===")
+    logger.info("=== Demonstration of built-in events ===")
 
-    # 1. Изменение state — вызовет device_state_changed
-    logger.info("Переключаем розетку (toggle)...")
+    # 1. Changing state - will call device_state_changed
+    logger.info("Switching the socket (toggle)...")
     await socket.handle_command("toggle", {})
     await asyncio.sleep(0.5)
 
-    # 2. Изменение другого поля — тоже вызовет device_state_changed,
-    #    но on_power_change не сработает (filter_fn отфильтрует)
-    logger.info("Меняем energy_kwh напрямую...")
+    # 2. Changing another field will also cause device_state_changed,
+    #    but on_power_change will not work (filter_fn will filter)
+    logger.info("Changing energy_kwh directly...")
     await socket.handle_state({"energy_kwh": 42.5})
     await asyncio.sleep(0.5)
 
-    logger.info("=== Демонстрация кастомного события с приоритетами ===")
+    logger.info("=== Demonstration of a custom event with priorities ===")
 
-    # 3. Публикация кастомного события — подписчики вызовутся по приоритету
-    await app.publish_event(ENERGY_ALERT_EVENT, {
-        "device_id": "living_room_socket",
-        "message": "Потребление превышает норму!",
-        "value": 42.5,
-    })
+    # 3. Publishing a custom event - subscribers will be called by priority
+    await app.publish_event(
+        ENERGY_ALERT_EVENT,
+        {
+            "device_id": "living_room_socket",
+            "message": "Consumption exceeds the norm!",
+            "value": 42.5,
+        },
+    )
     await asyncio.sleep(0.5)
 
-    logger.info("=== Демонстрация unsubscribe_event ===")
+    logger.info("=== Demo unsubscribe_event ===")
 
-    # 4. Отписываем временного подписчика
+    # 4. Unsubscribe a temporary subscriber
     app.unsubscribe_event(ENERGY_ALERT_EVENT, temporary_subscriber)
-    logger.info("Временный подписчик отписан. Публикуем событие снова...")
+    logger.info("Temporary subscriber has been unsubscribed. We are publishing the event again...")
 
-    await app.publish_event(ENERGY_ALERT_EVENT, {
-        "device_id": "living_room_socket",
-        "message": "Повторная тревога (temporary_subscriber не должен появиться)",
-        "value": 50.0,
-    })
+    await app.publish_event(
+        ENERGY_ALERT_EVENT,
+        {
+            "device_id": "living_room_socket",
+            "message": "Repeated alarm (temporary_subscriber should not appear)",
+            "value": 50.0,
+        },
+    )
     await asyncio.sleep(0.5)
 
-    # 5. Проверка списка подписчиков через EventBus
+    # 5. Checking the list of subscribers via EventBus
     subscribers = app.event_bus.list_subscribers(ENERGY_ALERT_EVENT)
-    logger.info(f"Активных подписчиков на '{ENERGY_ALERT_EVENT}': {len(subscribers)}")
-    logger.info(f"Типы событий с подписчиками: {app.event_bus.event_types()}")
+    logger.info(f"Active subscribers to '{ENERGY_ALERT_EVENT}': {len(subscribers)}")
+    logger.info(f"Types of events with subscribers: {app.event_bus.event_types()}")
 
-    # --- Дополнительные демонстрации ---
+    # ---Additional demos---
     await demo_list_subscribers(app)
     await demo_event_types(app)
     await demo_priority_detailed(app)
@@ -290,90 +306,92 @@ async def main():
     await demo_timestamp_auto_add(app)
     await demo_unsubscribe(app)
 
-    logger.info("=== Завершение ===")
+    logger.info("=== Completion ===")
     await app.stop()
 
 
 # =====================================================================
-# Демонстрация: list_subscribers — список подписчиков события
+# Demo: list_subscribers - list of event subscribers
 # =====================================================================
 
+
 async def demo_list_subscribers(app):
-    """Показывает использование EventBus.list_subscribers().
+    """Shows usage of EventBus.list_subscribers().
 
-    list_subscribers(event_type) возвращает список всех callback-функций,
-    подписанных на указанный тип события, в порядке приоритета
-    (от высшего к низшему).
+    list_subscribers(event_type) returns a list of all callback functions,
+    subscribed to the specified event type, in order of priority
+    (from highest to lowest).
     """
-    logger.info("=== Демонстрация: list_subscribers ===")
+    logger.info("=== Demo: list_subscribers ===")
 
-    # Получаем список подписчиков на device_state_changed
+    # Getting a list of subscribers to device_state_changed
     state_subs = app.event_bus.list_subscribers("device_state_changed")
-    logger.info(f"Подписчики 'device_state_changed': {len(state_subs)} шт.")
+    logger.info(f"Subscribers 'device_state_changed': {len(state_subs)} pcs.")
     for i, cb in enumerate(state_subs):
         logger.info(f"  {i+1}. {cb.__name__}")
 
-    # Получаем список подписчиков на energy_alert
+    # Getting a list of subscribers to energy_alert
     alert_subs = app.event_bus.list_subscribers(ENERGY_ALERT_EVENT)
-    logger.info(f"Подписчики '{ENERGY_ALERT_EVENT}': {len(alert_subs)} шт.")
+    logger.info(f"Subscribers '{ENERGY_ALERT_EVENT}': {len(alert_subs)} pcs.")
     for i, cb in enumerate(alert_subs):
         logger.info(f"  {i+1}. {cb.__name__}")
 
-    # Подписчики на несуществующее событие — пустой список
+    # Subscribers to a non-existent event - empty list
     no_subs = app.event_bus.list_subscribers("nonexistent_event")
-    logger.info(f"Подписчики 'nonexistent_event': {len(no_subs)} шт.")
+    logger.info(f"Subscribers 'nonexistent_event': {len(no_subs)} pcs.")
 
 
 # =====================================================================
-# Демонстрация: event_types — все зарегистрированные типы событий
+# Demo: event_types - all registered event types
 # =====================================================================
+
 
 async def demo_event_types(app):
-    """Показывает использование EventBus.event_types().
+    """Shows the use of EventBus.event_types().
 
-    event_types() возвращает список всех типов событий, на которые
-    есть хотя бы один подписчик.
+    event_types() returns a list of all event types for which
+    there is at least one subscriber.
     """
-    logger.info("\n=== Демонстрация: event_types ===")
+    logger.info("\n=== Demo: event_types ===")
 
     types = app.event_bus.event_types()
-    logger.info(f"Все типы событий с подписчиками ({len(types)} шт.):")
+    logger.info(f"All types of events with subscribers ({len(types)} pcs.):")
     for t in types:
         count = len(app.event_bus.list_subscribers(t))
-        logger.info(f"  • {t} ({count} подписчиков)")
+        logger.info(f"  • {t} ({count} subscribers)")
 
 
 # =====================================================================
-# Демонстрация: приоритеты (подробно)
+# Demo: Priorities (detailed)
 # =====================================================================
 
-# Список для записи порядка вызова подписчиков
+# List for recording the order of calling subscribers
 _priority_order: list[str] = []
 
 
 def make_priority_callback(name: str, priority: int):
-    """Создаёт callback, который записывает свой порядок вызова."""
+    """Creates a callback that records its call order."""
 
     async def callback(data: Dict[str, Any]) -> None:
         _priority_order.append(name)
-        logger.info(f"  [priority={priority}] {name} вызван")
+        logger.info(f"  [priority={priority}] {name} called")
 
     callback.__name__ = f"priority_{priority}_{name}"
     return callback
 
 
 async def demo_priority_detailed(app):
-    """Подробно показывает порядок выполнения подписчиков по приоритету.
+    """Shows in detail the order of execution of subscribers by priority.
 
-    В EventBus подписчики с бОльшим значением priority выполняются раньше.
-    При равных приоритетах порядок зависит от порядка регистрации.
+    In EventBus, subscribers with a higher priority value are executed earlier.
+    If priorities are equal, the order depends on the registration order.
     """
-    logger.info("\n=== Демонстрация: приоритеты (подробно) ===")
+    logger.info("\n=== Demo: priorities (detailed) ===")
 
     _priority_order.clear()
     test_event = "priority_test"
 
-    # Регистрируем подписчиков с разными приоритетами
+    # Registering subscribers with different priorities
     cb_100 = make_priority_callback("critical_audit", 100)
     cb_50 = make_priority_callback("high_handler", 50)
     cb_10 = make_priority_callback("medium_handler", 10)
@@ -388,52 +406,55 @@ async def demo_priority_detailed(app):
     app.subscribe_event(test_event, cb_0_b, priority=0)
     app.subscribe_event(test_event, cb_neg, priority=-10)
 
-    # Публикуем событие — подписчики вызовутся по приоритету
+    # We publish an event - subscribers will be called by priority
     await app.publish_event(test_event, {"test": True})
     await asyncio.sleep(0.3)
 
-    logger.info(f"Порядок выполнения: {_priority_order}")
-    logger.info("(ожидается: critical_audit → high_handler → medium_handler → default_a → default_b → cleanup)")
+    logger.info(f"Execution order: {_priority_order}")
+    logger.info(
+        "(expected: critical_audit → high_handler → medium_handler → default_a → default_b → cleanup)"
+    )
 
-    # Очистка
+    # Cleanup
     app.event_bus.clear(test_event)
 
 
 # =====================================================================
-# Демонстрация: filter_fn с сложной логикой
+# Demo: filter_fn with complex logic
 # =====================================================================
 
-def complex_filter(data: Dict[str, Any]) -> bool:
-    """Сложный фильтр: пропускает только события от устройства 'living_room_socket',
-    где поле 'power' изменилось на True.
 
-    filter_fn получает только payload (env["data"]) — метаданные конверта
-    (env["type"], env["ts"]) ему недоступны.  Это обычный предикат: доступ
-    ко всем полям payload позволяет создавать сложные условия.
+def complex_filter(data: Dict[str, Any]) -> bool:
+    """Complex filter: only passes events from the device 'living_room_socket',
+    where the 'power' field has changed to True.
+
+    filter_fn receives only payload (env["data"]) - envelope metadata
+    (env["type"], env["ts"]) are not available to him.  This is the usual predicate: access
+    to all payload fields allows you to create complex conditions.
     """
-    # Проверяем device_id
+    # Checking device_id
     if data.get("device_id") != "living_room_socket":
         return False
-    # Проверяем имя поля
+    # Checking the field name
     if data.get("field") != "power":
         return False
-    # Проверяем, что новое значение — True
+    # Checking that the new value is True
     if data.get("new_value") is not True:
         return False
     return True
 
 
 def on_complex_filter_match(env: Dict[str, Any]) -> None:
-    """Подписчик со сложным фильтром — вызывается только при всех условиях."""
+    """Subscriber with a complex filter - called only under all conditions."""
     logger.info(
-        f"[complex_filter] Розетка {env['data']['device_id']} включена "
+        f"[complex_filter] Socket {env['data']['device_id']} enabled "
         f"(power=True, ts={env['ts']})"
     )
 
 
 async def demo_complex_filter(app, socket):
-    """Демонстрирует filter_fn с многоуровневой логикой."""
-    logger.info("\n=== Демонстрация: filter_fn с сложной логикой ===")
+    """Demonstrates filter_fn with multi-level logic."""
+    logger.info("\n=== Demo: filter_fn with complex logic ===")
 
     app.subscribe_event(
         "device_state_changed",
@@ -441,125 +462,128 @@ async def demo_complex_filter(app, socket):
         filter_fn=complex_filter,
     )
 
-    # Выключаем розетку (power=False) — фильтр не пропустит
-    logger.info("Выключаем розетку (power=False) — сложный фильтр не должен пропустить...")
+    # Turn off the socket (power=False) - the filter will not pass
+    logger.info("Turn off the socket (power=False) - a complex filter should not miss...")
     await socket.handle_state({"power": False})
     await asyncio.sleep(0.3)
 
-    # Включаем розетку (power=True) — фильтр пропустит
-    logger.info("Включаем розетку (power=True) — сложный фильтр должен пропустить...")
+    # Turn on the socket (power=True) - the filter will pass
+    logger.info("Turn on the socket (power=True) - a complex filter should pass...")
     await socket.handle_state({"power": True})
     await asyncio.sleep(0.3)
 
 
 # =====================================================================
-# Демонстрация: sync vs async callback
+# Demo: sync vs async callback
 # =====================================================================
 
-def sync_callback_demo(env: Dict[str, Any]) -> None:
-    """Синхронный callback — выполняется без await.
 
-    EventBus автоматически определяет, является ли callback
-    синхронным или асинхронным (через inspect.iscoroutinefunction),
-    и вызывает его соответствующим образом.
+def sync_callback_demo(env: Dict[str, Any]) -> None:
+    """Synchronous callback - executed without await.
+
+    EventBus automatically detects whether a callback is
+    synchronous or asynchronous (via inspect.iscoroutinefunction),
+    and calls it accordingly.
     """
-    logger.info(f"[sync] Синхронный callback получил: {env['data'].get('test_value')}")
+    logger.info(f"[sync] Synchronous callback received: {env['data'].get('test_value')}")
 
 
 async def async_callback_demo(env: Dict[str, Any]) -> None:
-    """Асинхронный callback — может использовать await.
+    """Asynchronous callback - can use await.
 
-    Асинхронные callback'и могут выполнять I/O операции (запросы к API,
-    запись в БД, отправка уведомлений) без блокировки event loop.
+    Asynchronous callbacks can perform I/O operations (API requests,
+    writing to the database, sending notifications) without blocking the event loop.
     """
-    # Имитируем асинхронную операцию
+    # Simulating an asynchronous operation
     await asyncio.sleep(0.01)
-    logger.info(f"[async] Асинхронный callback получил: {env['data'].get('test_value')}")
+    logger.info(f"[async] Asynchronous callback received: {env['data'].get('test_value')}")
 
 
 async def demo_sync_vs_async(app):
-    """Показывает, что EventBus поддерживает оба типа callback."""
-    logger.info("\n=== Демонстрация: sync vs async callback ===")
+    """Indicates that EventBus supports both callback types."""
+    logger.info("\n=== Demo: sync vs async callback ===")
 
     test_event = "sync_async_test"
 
-    # Регистрируем оба типа callback на одно событие
+    # Registering both callback types for one event
     app.subscribe_event(test_event, sync_callback_demo)
     app.subscribe_event(test_event, async_callback_demo)
 
-    # Публикуем — оба callback будут вызваны
+    # Publish - both callbacks will be called
     await app.publish_event(test_event, {"test_value": 42})
     await asyncio.sleep(0.2)
 
-    logger.info("Оба callback вызваны: sync (без await) и async (с await)")
+    logger.info("Both callbacks are called: sync (without await) and async (with await)")
 
-    # Очистка
+    # Cleanup
     app.event_bus.clear(test_event)
 
 
 # =====================================================================
-# Демонстрация: timestamp auto-add
+# Demo: timestamp auto-add
 # =====================================================================
 
+
 def on_timestamp_check(env: Dict[str, Any]) -> None:
-    """Проверяет автоматический ts конверта и payload-ключ timestamp."""
+    """Checks automatic envelope ts and payload key timestamp."""
     logger.info(
-        f"[timestamp] env['ts']={env['ts']} (тип: {type(env['ts']).__name__}), "
+        f"[timestamp] env['ts']={env['ts']} (type: {type(env['ts']).__name__}), "
         f"data['timestamp']={env['data'].get('timestamp')}"
     )
 
 
 async def demo_timestamp_auto_add(app):
-    """Показывает метку времени конверта EventBus.
+    """Shows the timestamp of the EventBus envelope.
 
-    Каждый подписчик получает конверт {"type", "ts", "data"} — "ts"
-    заполняется автоматически на каждую публикацию.  Ключ "timestamp"
-    внутри payload не особенный: он передаётся как обычные данные и
-    ничего не перезаписывает.
+    Each subscriber receives an envelope {"type", "ts", "data"} - "ts"
+    is filled in automatically for each publication.  "timestamp" key
+    payload is not special inside: it is transferred as normal data and
+    does not overwrite anything.
     """
-    logger.info("\n=== Демонстрация: конверт события и ts ===")
+    logger.info("\n=== Demo: event envelope and ts ===")
 
     test_event = "timestamp_test"
     app.subscribe_event(test_event, on_timestamp_check)
 
-    # Публикуем БЕЗ timestamp в payload — env['ts'] всё равно заполнен
-    logger.info("Публикуем событие БЕЗ timestamp в payload...")
+    # Publish WITHOUT timestamp in payload - env['ts'] is still full
+    logger.info("We publish the event WITHOUT timestamp in payload...")
     await app.publish_event(test_event, {"value": 1})
     await asyncio.sleep(0.2)
 
-    # Ключ "timestamp" внутри payload — обычные данные, проходят как есть
+    # The "timestamp" key inside the payload is normal data, passes as is
     from datetime import datetime, timezone
+
     custom_ts = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-    logger.info(f"Публикуем событие С payload-ключом timestamp={custom_ts}...")
+    logger.info(f"Publish the event With payload key timestamp={custom_ts}...")
     await app.publish_event(test_event, {"value": 2, "timestamp": custom_ts})
     await asyncio.sleep(0.2)
 
-    # Очистка
+    # Cleanup
     app.event_bus.clear(test_event)
 
 
 # =====================================================================
-# Демонстрация: unsubscribe — удаление подписчика
+# Demo: unsubscribe - remove a subscriber
 # =====================================================================
 
 _unsub_call_count = 0
 
 
 def on_unsub_test(env: Dict[str, Any]) -> None:
-    """Подписчик, который будет удалён через unsubscribe."""
+    """The subscriber that will be deleted via unsubscribe."""
     global _unsub_call_count
     _unsub_call_count += 1
-    logger.info(f"[unsub_test] Вызван (count={_unsub_call_count})")
+    logger.info(f"[unsub_test] Called (count={_unsub_call_count})")
 
 
 async def demo_unsubscribe(app):
-    """Подробно показывает удаление подписчика через unsubscribe.
+    """Shows in detail how to remove a subscriber using unsubscribe.
 
-    unsubscribe(event_type, callback) удаляет конкретный callback
-    по его идентичности (identity). Другие подписчики на то же
-    событие остаются.
+    unsubscribe(event_type, callback) removes a specific callback
+    by its identity. Other subscribers to the same
+    event remain.
     """
-    logger.info("\n=== Демонстрация: unsubscribe ===")
+    logger.info("\n=== Demo: unsubscribe ===")
 
     global _unsub_call_count
     _unsub_call_count = 0
@@ -567,25 +591,25 @@ async def demo_unsubscribe(app):
     test_event = "unsub_test"
     app.subscribe_event(test_event, on_unsub_test)
 
-    # Публикуем — подписчик вызовется
-    logger.info("Публикация 1 — подписчик активен...")
+    # We publish - the subscriber will call
+    logger.info("Publication 1 - subscriber active...")
     await app.publish_event(test_event, {"n": 1})
     await asyncio.sleep(0.2)
-    logger.info(f"Вызовов: {_unsub_call_count}")
+    logger.info(f"Calls: {_unsub_call_count}")
 
-    # Отписываем
-    logger.info("Отписываем on_unsub_test...")
+    # Unsubscribe
+    logger.info("Unsubscribe on_unsub_test...")
     app.unsubscribe_event(test_event, on_unsub_test)
 
-    # Публикуем снова — подписчик НЕ вызовется
-    logger.info("Публикация 2 — подписчик отписан...")
+    # Publish again - the subscriber will NOT call
+    logger.info("Publication 2 - subscriber unsubscribed...")
     await app.publish_event(test_event, {"n": 2})
     await asyncio.sleep(0.2)
-    logger.info(f"Вызовов после отписки: {_unsub_call_count} (не должно увеличиться)")
+    logger.info(f"Calls after unsubscribing: {_unsub_call_count} (should not increase)")
 
-    # Проверяем через list_subscribers
+    # Check using list_subscribers
     subs = app.event_bus.list_subscribers(test_event)
-    logger.info(f"Подписчиков на '{test_event}' после отписки: {len(subs)}")
+    logger.info(f"Subscribers to '{test_event}' after unsubscribing: {len(subs)}")
 
 
 if __name__ == "__main__":

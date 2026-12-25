@@ -1,28 +1,29 @@
-"""Глубокий разбор паттернов очистки ресурсов в Kamio.
+"""Deep analysis of resource cleanup patterns in Kamio.
 
-Этот файл — НЕ базовый туториал. Он демонстрирует неочевидное поведение
-при очистке ресурсов (задачи, драйверы, подписки, узлы), которое может
-привести к утечкам или неожиданным исключениям:
+This file is NOT a basic tutorial. It demonstrates non-obvious behavior
+when cleaning up resources (tasks, drivers, subscriptions, nodes), which can
+lead to leaks or unexpected exceptions:
 
-1. create_task: авто-очистка через done-callback (discard из set)
-2. cancel_all_tasks: отменяет все, ожидает с return_exceptions=True
-3. Исключения (не CancelledError) в задачах логируются, но не пробрасываются
-4. Утечка корутины: coro.close() когда нет event loop
-5. register_async_callback: заменяет существующий callback (предотвращает утечки)
-6. shutdown: keepalive отменён → драйвер отключён → cancel_all_tasks
-7. Если driver.disconnect() падает — исключение пробрасывается (нет обработчика)
-8. DeviceHandler: ошибка отправки ACK проглатывается (оригинальная ошибка теряется)
-9. CustomNode: ОБЯЗАТЕЛЬНО вызывать super().stop() — иначе подписки утекают
-10. CustomNodeManager: stop-задачи fire-and-forget (отслеживаются, но не ожидаются)
-11. CustomNodeManager: stop_all останавливает в обратном порядке, ошибки не стопят остальные
-12. HotReloadManager: pending handles отменяются, но не ожидаются
-13. HotReloadManager: handler tasks собираются с return_exceptions=True (проглатываются)
-14. PluginContext: cancel_tasks собирает с return_exceptions=True
-15. RuleEngine: stop() очищает _bg_tasks, но не проверяет rule.task
-16. MQTT: disconnect не очищает ACK-словари
+1. create_task: auto-cleanup via done-callback (discard from set)
+2. cancel_all_tasks: cancels everything, waits with return_exceptions=True
+3. Exceptions (not CancelledError) in tasks are logged, but not thrown
+4. Coroutine leak: coro.close() when there is no event loop
+5. register_async_callback: replaces existing callback (prevents leaks)
+6. shutdown: keepalive canceled → driver disconnected → cancel_all_tasks
+7. If driver.disconnect() crashes, the exception is raised (no handler)
+8. DeviceHandler: ACK sending error is swallowed (original error is lost)
+9. CustomNode: MUST call super().stop() - otherwise subscriptions will leak
+10. CustomNodeManager: fire-and-forget stop tasks (monitored but not awaited)
+11. CustomNodeManager: stop_all stops in reverse order, errors do not stop the rest
+12. HotReloadManager: pending handles are cancelled but not awaited
+13. HotReloadManager: handler tasks are collected with return_exceptions=True (swallowed)
+14. PluginContext: cancel_tasks collects with return_exceptions=True
+15. RuleEngine: stop() clears _bg_tasks, but does not check rule.task
+16. MQTT: disconnect does not clear ACK dictionaries
 
-Все примеры запускаются БЕЗ MQTT-брокера — используются моки и assertions.
+All examples are run WITHOUT an MQTT broker - mocks and assertions are used.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -43,16 +44,16 @@ from kamio.drivers.mock import MockHardwareDriver
 from kamio.plugins.loader import PluginContext
 
 
-# Вспомогательный класс для тестирования TaskManagerMixin
+# Helper class for testing TaskManagerMixin
 class _TaskOwner(TaskManagerMixin):
-    """Простой класс-владелец задач для тестирования TaskManagerMixin."""
+    """A simple task owner class for testing TaskManagerMixin."""
 
     def __init__(self):
         super().__init__(logger_name="test.task_owner")
 
 
 class _MockMqttClient:
-    """Мок MQTT-клиента для тестирования CustomNode без реального брокера."""
+    """Mock MQTT client for testing CustomNode without a real broker."""
 
     def __init__(self):
         self.subscribed: list[str] = []
@@ -74,7 +75,7 @@ class _MockMqttClient:
 
 
 class _MockApp:
-    """Упрощённый мок KamioApp для CustomNodeManager и др."""
+    """Simplified KamioApp mock for CustomNodeManager and others."""
 
     def __init__(self):
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -83,25 +84,25 @@ class _MockApp:
 
 
 class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
-    """Тесты очистки ресурсов в Kamio."""
+    """Cleanup tests of resources in Kamio."""
 
     def setUp(self):
-        """Настройка перед каждым тестом."""
+        """Setup before each test."""
         logging.disable(logging.WARNING)
 
     def tearDown(self):
-        """Восстановление после теста."""
+        """Recovery after the test."""
         logging.disable(logging.NOTSET)
 
     # ------------------------------------------------------------------
-    # 1. create_task: авто-очистка через done-callback
+    # 1. create_task: auto-cleanup via done-callback
     # ------------------------------------------------------------------
     async def test_create_task_auto_cleanup(self):
-        """create_task регистрирует задачу и авто-удаляет её из set при завершении.
+        """create_task registers a task and auto-removes it from the set when completed.
 
-        Готча: задача удаляется через add_done_callback(discard). Если
-        задача завершается очень быстро, она может быть удалена из set
-        ещё до того, как вы проверите _bg_tasks.
+        Gotcha: the task is deleted via add_done_callback(discard). If
+        the task completes very quickly, it can be removed from the set
+        before you even check _bg_tasks.
         """
         owner = _TaskOwner()
 
@@ -110,26 +111,24 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
             return "done"
 
         task = owner.create_task(quick_task(), name="test_quick")
-        assert task in owner._bg_tasks, "Задача должна быть в _bg_tasks"
+        assert task in owner._bg_tasks, "The task should be in _bg_tasks"
 
         await task
-        # После завершения задача удаляется из set через done-callback
-        # Даём event loop обработать callback
+        # After completion, the task is removed from the set via done-callback
+        # Let the event loop process the callback
         await asyncio.sleep(0.01)
-        assert task not in owner._bg_tasks, (
-            "Завершённая задача должна быть удалена из _bg_tasks"
-        )
-        print("  [OK] create_task: авто-очистка через done-callback")
+        assert task not in owner._bg_tasks, "The completed task should be removed from _bg_tasks"
+        print("  [OK] create_task: auto-cleanup via done-callback")
 
     # ------------------------------------------------------------------
-    # 2. cancel_all_tasks: отменяет все, ожидает с return_exceptions=True
+    # 2. cancel_all_tasks: cancels everything, waits with return_exceptions=True
     # ------------------------------------------------------------------
     async def test_cancel_all_tasks_awaits_with_return_exceptions(self):
-        """cancel_all_tasks отменяет все задачи и ожидает их завершения.
+        """cancel_all_tasks cancels all tasks and waits for them to complete.
 
-        Готча: используется return_exceptions=True, так что CancelledError
-        и другие исключения НЕ пробрасываются наружу. Но не-Cancelled
-        исключения логируются.
+        Gotcha: return_exceptions=True is used, so CanceledError
+        and other exceptions are NOT raised outside. But not-Cancelled
+        exceptions are logged.
         """
         owner = _TaskOwner()
 
@@ -142,21 +141,21 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
 
         await owner.cancel_all_tasks()
 
-        # Все задачи отменены и set очищен
-        assert len(owner._bg_tasks) == 0, "_bg_tasks должен быть пуст после cancel_all"
-        assert task1.cancelled(), "task1 должен быть отменён"
-        assert task2.cancelled(), "task2 должен быть отменён"
-        print("  [OK] cancel_all_tasks: отмена + ожидание с return_exceptions=True")
+        # All tasks are canceled and set is cleared
+        assert len(owner._bg_tasks) == 0, "_bg_tasks must be empty after cancel_all"
+        assert task1.cancelled(), "task1 must be canceled"
+        assert task2.cancelled(), "task2 should be canceled"
+        print("  [OK] cancel_all_tasks: cancel + wait with return_exceptions=True")
 
     # ------------------------------------------------------------------
-    # 3. Не-CancelledError исключения в задачах логируются
+    # 3. Non-CancelledError exceptions in tasks are logged
     # ------------------------------------------------------------------
     async def test_non_cancelled_exceptions_logged(self):
-        """Исключения (не CancelledError) в отменённых задачах логируются.
+        """Exceptions (not CancelledError) in canceled tasks are logged.
 
-        Готча: cancel_all_tasks собирает результаты и логирует ошибки,
-        но НЕ пробрасывает их. Если задача упала с RuntimeError до отмены,
-        это будет записано в лог, но вы не узнаете об этом программно.
+        Gotcha: cancel_all_tasks collects results and logs errors,
+        but does NOT forward them. If the task failed with a RuntimeError before being cancelled,
+        this will be logged, but you won't know about it programmatically.
         """
         owner = _TaskOwner()
 
@@ -165,17 +164,17 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
 
         task = owner.create_task(failing_task(), name="failing")
 
-        # Ждём, пока задача упадёт
+        # We are waiting for the task to fall
         await asyncio.sleep(0.05)
 
-        # cancel_all_tasks соберёт результаты — RuntimeError будет залогирован
-        # но НЕ пробрасывается
-        await owner.cancel_all_tasks()  # не должна выбросить исключение
+        # cancel_all_tasks will collect the results - RuntimeError will be logged
+        # but NOT forwarded
+        await owner.cancel_all_tasks()  # shouldn't raise an exception
 
-        print("  [OK] Не-CancelledError исключения логируются, но не пробрасываются")
+        print("  [OK] Non-CancelledError exceptions are logged but not thrown")
 
     # ------------------------------------------------------------------
-    # 4. Явное завершение публикации состояния
+    # 4. Explicit termination of publishing state
     # ------------------------------------------------------------------
     async def test_state_update_awaits_publish(self):
         class TestDevice(Device):
@@ -188,17 +187,17 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         await device.power.set(True)
         assert device.power.get() is True
         node.publish.assert_awaited_once()
-        print("  [OK] set() ожидает отправку состояния")
+        print("  [OK] set() waits for state to be sent")
 
     # ------------------------------------------------------------------
-    # 5. register_async_callback: заменяет существующий callback
+    # 5. register_async_callback: replaces existing callback
     # ------------------------------------------------------------------
     async def test_register_async_callback_replaces_existing(self):
-        """register_async_callback заменяет старый callback для того же topic.
+        """register_async_callback replaces the old callback for the same topic.
 
-        Готча: повторная регистрация для того же topic удаляет старый
-        CustomNode, предотвращая утечку подписок. Но имя узла основано
-        на id(callback), так что разные функции получают разные узлы.
+        Gotcha: re-registration for the same topic deletes the old one
+        CustomNode, preventing subscription leakage. But the host name is based
+        to id(callback), so different functions get different nodes.
         """
 
         class TestDevice(Device):
@@ -211,7 +210,7 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         mock_node.device_id = "test_dev"
         device.node = mock_node
 
-        # Мокаем app с нужными методами
+        # Mock the app with the necessary methods
         mock_app = MagicMock()
         mock_app.is_running = False
         mock_app.list_custom_nodes = MagicMock(return_value=[])
@@ -224,35 +223,35 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         cb1 = AsyncMock()
         cb2 = AsyncMock()
 
-        # Регистрируем первый callback
+        # Registering the first callback
         device.register_async_callback("test/topic", cb1)
         assert mock_app.register_custom_node.called
 
-        # Теперь симулируем повторную регистрацию: app.list_custom_nodes
-        # должен вернуть существующий узел для того же topic
+        # Now we simulate re-registration: app.list_custom_nodes
+        # should return an existing node for the same topic
         existing_node = MagicMock()
         existing_node.topic_prefix = "test/topic"
         mock_app.list_custom_nodes = MagicMock(return_value=["_cb_123"])
         mock_app.get_custom_node = MagicMock(return_value=existing_node)
 
-        # Регистрируем второй callback для того же topic
+        # Register a second callback for the same topic
         device.register_async_callback("test/topic", cb2)
 
-        # Старый узел должен быть удалён (unregister_custom_node вызван)
-        assert mock_app.unregister_custom_node.called, (
-            "Старый callback-узел должен быть удалён при повторной регистрации"
-        )
-        print("  [OK] register_async_callback: замена предотвращает утечку подписок")
+        # The old node must be deleted (unregister_custom_node called)
+        assert (
+            mock_app.unregister_custom_node.called
+        ), "The old callback node must be deleted when re-registering"
+        print("  [OK] register_async_callback: replacement prevents subscriptions from leaking")
 
     # ------------------------------------------------------------------
     # 6. shutdown: keepalive → driver disconnect → cancel_all_tasks
     # ------------------------------------------------------------------
     async def test_shutdown_order_keepalive_driver_tasks(self):
-        """shutdown() соблюдает порядок: keepalive → driver → tasks.
+        """shutdown() follows the order: keepalive → driver → tasks.
 
-        Готча: если driver.disconnect() падает, исключение ПРОБРАСЫВАЕТСЯ
-        (нет try/except вокруг driver.disconnect в shutdown). Это значит,
-        cancel_all_tasks может НЕ быть вызвана, и задачи утекут.
+        Gotcha: if driver.disconnect() crashes, the exception is raised
+        (no try/except around driver.disconnect in shutdown). This means
+        cancel_all_tasks may NOT be called and the tasks will leak.
         """
 
         class TestDevice(Device):
@@ -262,7 +261,7 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         device = TestDevice(driver=driver)
         await device.driver.connect()
 
-        # Запускаем keepalive
+        # Start keepalive
         mock_node = MagicMock()
         mock_node.device_id = "test_dev"
         mock_node.is_running = True
@@ -271,23 +270,23 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         assert device._keepalive_task is not None
         assert not device._keepalive_task.done()
 
-        # shutdown: keepalive отменён → driver отключён → tasks отменены
+        # shutdown: keepalive canceled → driver disconnected → tasks canceled
         await device.shutdown()
 
         assert device._keepalive_task.cancelled() or device._keepalive_task.done()
-        assert not driver.connected, "Драйвер должен быть отключён"
-        assert len(device._bg_tasks) == 0, "Все задачи должны быть отменены"
+        assert not driver.connected, "The driver must be disconnected"
+        assert len(device._bg_tasks) == 0, "All tasks must be canceled"
         print("  [OK] shutdown: keepalive → driver disconnect → cancel_all_tasks")
 
     # ------------------------------------------------------------------
-    # 7. driver.disconnect() падает — исключение пробрасывается
+    # 7. driver.disconnect() crashes - exception is raised
     # ------------------------------------------------------------------
     async def test_driver_disconnect_failure_propagates(self):
-        """Если driver.disconnect() падает, исключение пробрасывается из shutdown.
+        """If driver.disconnect() crashes, the exception is raised from shutdown.
 
-        Готча: в Device.shutdown() НЕТ try/except вокруг driver.disconnect().
-        Это значит, что cancel_all_tasks() НЕ будет вызвана, и фоновые
-        задачи утекут. Нужно оборачивать shutdown в try/finally.
+        Gotcha: There is NO try/except around driver.disconnect() in Device.shutdown().
+        This means that cancel_all_tasks() will NOT be called, and background
+        tasks will flow away. You need to wrap shutdown in try/finally.
         """
 
         class FailingDriver(MockHardwareDriver):
@@ -301,26 +300,26 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         device = TestDevice(driver=driver)
         await device.driver.connect()
 
-        # Создаём фоновую задачу
+        # Create a background task
         async def bg_work():
             await asyncio.sleep(100)
 
         device.create_task(bg_work(), name="bg")
         assert len(device._bg_tasks) == 1
 
-        # НЕВЕРНО: просто вызвать shutdown — исключение пробросится,
-        # и cancel_all_tasks не выполнится
-        # ПРАВИЛЬНО: оборачивать в try/finally
+        # WRONG: just call shutdown - the exception will be thrown,
+        # and cancel_all_tasks will not execute
+        # CORRECT: wrap in try/finally
         with self.assertRaises(ConnectionError):
             await device.shutdown()
 
-        # Готча: cancel_all_tasks НЕ была вызвана — задача утекла!
-        # (потому что disconnect выбросил исключение до cancel_all_tasks)
-        assert len(device._bg_tasks) > 0, (
-            "Задача утекла — cancel_all_tasks не была вызвана из-за исключения"
-        )
+        # Gotcha: cancel_all_tasks was NOT called - the task leaked!
+        # (because disconnect threw an exception before cancel_all_tasks)
+        assert (
+            len(device._bg_tasks) > 0
+        ), "Task leaked - cancel_all_tasks was not called due to an exception"
 
-        # ПРАВИЛЬНЫЙ паттерн: cleanup в finally
+        # CORRECT pattern: cleanup in finally
         device2 = TestDevice(driver=FailingDriver(latency_range=(0, 0.01)))
         await device2.driver.connect()
         device2.create_task(bg_work(), name="bg2")
@@ -328,23 +327,23 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         try:
             await device2.shutdown()
         except Exception:
-            pass  # disconnect упал
+            pass  # disconnect fell
         finally:
-            # Ручная очистка утекших задач
+            # Manual cleanup of leaked tasks
             await device2.cancel_all_tasks()
 
-        assert len(device2._bg_tasks) == 0, "Ручная очистка в finally предотвращает утечку"
-        print("  [OK] driver.disconnect() падает → исключение пробрасывается, задачи утекают")
+        assert len(device2._bg_tasks) == 0, "Manual cleanup in finally prevents leakage"
+        print("  [OK] driver.disconnect() crashes → exception is raised, tasks leak")
 
     # ------------------------------------------------------------------
-    # 8. DeviceHandler: ошибка ACK проглатывается
+    # 8. DeviceHandler: ACK error is swallowed
     # ------------------------------------------------------------------
     async def test_error_ack_failure_swallowed(self):
-        """Ошибка отправки error ACK проглатывается — оригинальная ошибка теряется.
+        """The error ACK sent is swallowed - the original error is lost.
 
-        Готча: в DeviceHandler.__call__, если обработка падает и debug=False,
-        пытается отправить error ACK. Если отправка ACK тоже падает, эта
-        ошибка логируется, но проглатывается. Оригинальная ошибка теряется.
+        Gotcha: in DeviceHandler.__call__, if processing fails and debug=False,
+        tries to send an error ACK. If sending ACK also fails, this
+        The error is logged but swallowed. The original error is lost.
         """
         from kamio.core.handlers import DeviceHandler
 
@@ -359,41 +358,41 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         # state_manager=None, debug=False
         handler = DeviceHandler(device, mock_node, state_manager=None, debug=False)
 
-        # Создаём envelope, который вызовет ошибку при обработке
+        # Create an envelope that will cause an error when processed
         env = Envelope(
             source="remote",
             type=EnvelopeType.DEVICE_STATE,
             data={"power": True},
         )
 
-        # Обработка падает → пытается отправить error ACK → ACK тоже падает
-        # Но __call__ НЕ должен выбросить исключение (debug=False)
+        # Processing crashes → tries to send error ACK → ACK also crashes
+        # But __call__ should NOT raise an exception (debug=False)
         try:
             await handler(env)
-            print("  [OK] DeviceHandler: ошибка ACK проглатывается (debug=False)")
+            print("  [OK] DeviceHandler: ACK error is swallowed (debug=False)")
         except Exception as e:
-            self.fail(f"__call__ не должен пробрасывать исключение при debug=False: {e}")
+            self.fail(f"__call__ should not raise an exception when debug=False: {e}")
 
     # ------------------------------------------------------------------
-    # 9. CustomNode: super().stop() — обязательно
+    # 9. CustomNode: super().stop() - required
     # ------------------------------------------------------------------
     async def test_custom_node_super_stop_required(self):
-        """CustomNode.stop(): ОБЯЗАТЕЛЬНО вызывать super().stop().
+        """CustomNode.stop(): You MUST call super().stop().
 
-        Готча: если переопределить stop() и НЕ вызвать super().stop(),
-        подписки НЕ будут удалены (unsubscribe не вызывается), и
-        _is_running останется True.
+        Gotcha: If you override stop() and NOT call super().stop(),
+        subscriptions will NOT be removed (unsubscribe is not called), and
+        _is_running will remain True.
         """
         mock_mqtt = _MockMqttClient()
 
-        # НЕВЕРНО: не вызывать super().stop()
+        # WRONG: Don't call super().stop()
         class BadNode(CustomNode):
             async def start(self):
                 self.subscribe("cmd/#")
                 self._is_running = True
 
             async def stop(self):
-                # НЕТ super().stop() — подписки утекают!
+                # NO super().stop() - subscriptions leak!
                 pass
 
             async def handle_message(self, topic, payload):
@@ -405,19 +404,19 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         assert len(bad_node._subscriptions) == 1
 
         await bad_node.stop()
-        # Подписки НЕ удалены — утечка!
-        assert len(mock_mqtt.unsubscribed) == 0, "Без super().stop() unsubscribe не вызывается"
-        assert len(bad_node._subscriptions) == 1, "Подписки не очищены"
-        assert bad_node._is_running is True, "_is_running не сброшен"
+        # Subscriptions NOT deleted - leak!
+        assert len(mock_mqtt.unsubscribed) == 0, "Without super().stop() unsubscribe is not called"
+        assert len(bad_node._subscriptions) == 1, "Subscriptions not cleared"
+        assert bad_node._is_running is True, "_is_running is not reset"
 
-        # ПРАВИЛЬНО: вызывать super().stop()
+        # CORRECT: call super().stop()
         class GoodNode(CustomNode):
             async def start(self):
                 self.subscribe("cmd/#")
                 self._is_running = True
 
             async def stop(self):
-                await super().stop()  # Правильно!
+                await super().stop()  # That's right!
 
             async def handle_message(self, topic, payload):
                 pass
@@ -427,19 +426,19 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         assert len(good_node._subscriptions) == 1
 
         await good_node.stop()
-        assert len(mock_mqtt.unsubscribed) == 1, "super().stop() вызывает unsubscribe"
-        assert len(good_node._subscriptions) == 0, "Подписки очищены"
-        assert good_node._is_running is False, "_is_running сброшен"
-        print("  [OK] CustomNode: super().stop() обязателен для очистки подписок")
+        assert len(mock_mqtt.unsubscribed) == 1, "super().stop() calls unsubscribe"
+        assert len(good_node._subscriptions) == 0, "Subscriptions cleared"
+        assert good_node._is_running is False, "_is_running is reset"
+        print("  [OK] CustomNode: super().stop() is required for cleanup subscriptions")
 
     # ------------------------------------------------------------------
-    # 10. CustomNodeManager: stop-задачи fire-and-forget
+    # 10. CustomNodeManager: fire-and-forget stop tasks
     # ------------------------------------------------------------------
     async def test_unregister_node_fire_and_forget_stop(self):
-        """unregister_node: stop() запускается как fire-and-forget задача.
+        """unregister_node: stop() runs as a fire-and-forget task.
 
-        Готча: задача stop() отслеживается в _stop_tasks, но НЕ ожидается.
-        Если stop() падает, ошибка будет в логе, но caller не узнает.
+        Gotcha: The stop() task is tracked in _stop_tasks but is NOT awaited.
+        If stop() fails, the error will be in the log, but the caller will not know.
         """
         mock_mqtt = _MockMqttClient()
         mock_app = _MockApp()
@@ -462,23 +461,23 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         manager.register_node("test", node)
         node._is_running = True
 
-        # unregister запускает stop() как fire-and-forget
+        # unregister runs stop() like fire-and-forget
         manager.unregister_node("test")
         assert "test" not in manager._nodes
 
-        # Задача stop() отслеживается, но не ожидается
-        # Даём ей выполниться
+        # The stop() task is monitored but not awaited
+        # Let's let it happen
         await asyncio.sleep(0.05)
-        assert len(manager._stop_tasks) == 0 or True  # может уже очиститься
-        print("  [OK] unregister_node: stop() fire-and-forget (отслеживается, не ожидается)")
+        assert len(manager._stop_tasks) == 0 or True  # maybe already cleanup
+        print("  [OK] unregister_node: stop() fire-and-forget (monitored, not awaited)")
 
     # ------------------------------------------------------------------
-    # 11. CustomNodeManager: stop_all в обратном порядке
+    # 11. CustomNodeManager: stop_all in reverse order
     # ------------------------------------------------------------------
     async def test_stop_all_reverse_order(self):
-        """stop_all останавливает узлы в обратном порядке регистрации.
+        """stop_all stops nodes in the reverse order of registration.
 
-        Готча: ошибки в одном узле НЕ останавливают остановку остальных.
+        Gotcha: errors in one node do NOT stop the others from stopping.
         """
         mock_mqtt = _MockMqttClient()
         mock_app = _MockApp()
@@ -531,58 +530,56 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         manager.register_node("b", node_b)
         manager.register_node("c", node_c)
 
-        # stop_all не должна выбросить исключение из NodeC
+        # stop_all should not raise an exception from NodeC
         await manager.stop_all()
 
-        # Порядок: C, B, A (обратный)
-        assert stop_order == ["C", "B", "A"], (
-            f"Ожидался обратный порядок [C, B, A], получили {stop_order}"
-        )
-        print("  [OK] stop_all: обратный порядок, ошибки не стопят остальные")
+        # Order: C, B, A (reverse)
+        assert stop_order == ["C", "B", "A"], f"Expected reverse order [C, B, A], got {stop_order}"
+        print("  [OK] stop_all: reverse order, errors do not stop the rest")
 
     # ------------------------------------------------------------------
-    # 12. HotReloadManager: pending handles отменяются, но не ожидаются
+    # 12. HotReloadManager: pending handles are cancelled but not awaited
     # ------------------------------------------------------------------
     async def test_hot_reload_pending_handles_cancelled_not_awaited(self):
-        """HotReloadManager.disable(): pending handles отменяются, но не ожидаются.
+        """HotReloadManager.disable(): pending handles are cancelled but not awaited.
 
-        Готча: TimerHandle.cancel() — синхронная операция, не нужно
-        ожидать. Но если обработчик уже начал выполняться, он не будет
-        отменён.
+        Gotcha: TimerHandle.cancel() is a synchronous operation, not necessary
+        expect. But if the handler has already started executing, it will not
+        cancelled.
         """
         mock_app = MagicMock()
         mock_app._loop = asyncio.get_running_loop()
         manager = HotReloadManager(mock_app, poll_interval=0.1, debounce=0.5)
 
-        # Включаем (без watchdog — будет polling)
+        # Turn it on (without watchdog - it will be polling)
         manager.enable()
 
-        # Симулируем pending handle
+        # Simulating pending handle
         loop = asyncio.get_running_loop()
         handle = loop.call_later(10.0, lambda: None)
         manager._pending["fake_path"] = handle
 
-        # disable отменяет pending handles
+        # disable cancels pending handles
         await manager.disable()
 
-        # handle отменён
-        assert handle.cancelled(), "Pending handle должен быть отменён"
-        assert len(manager._pending) == 0, "_pending должен быть пуст"
-        print("  [OK] HotReloadManager: pending handles отменяются (не ожидаются)")
+        # handle canceled
+        assert handle.cancelled(), "Pending handle must be canceled"
+        assert len(manager._pending) == 0, "_pending must be empty"
+        print("  [OK] HotReloadManager: pending handles are canceled (not awaited)")
 
     # ------------------------------------------------------------------
-    # 13. HotReloadManager: handler tasks с return_exceptions=True
+    # 13. HotReloadManager: handler tasks with return_exceptions=True
     # ------------------------------------------------------------------
     async def test_hot_reload_handler_tasks_swallowed(self):
-        """HotReloadManager.disable(): handler tasks собираются с return_exceptions=True.
+        """HotReloadManager.disable(): handler tasks are collected with return_exceptions=True.
 
-        Готча: ошибки в handler tasks проглатываются (return_exceptions=True).
-        Вы не узнаете, что обработчик упал.
+        Gotcha: errors in handler tasks are swallowed (return_exceptions=True).
+        You won't know that the handler has crashed.
         """
         mock_app = MagicMock()
         manager = HotReloadManager(mock_app, poll_interval=0.1, debounce=0.01)
 
-        # Создаём падающую handler task
+        # Create a falling handler task
         async def failing_handler():
             raise RuntimeError("Handler failed!")
 
@@ -591,21 +588,21 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         manager._handler_tasks.add(task)
         task.add_done_callback(manager._handler_tasks.discard)
 
-        # disable собирает с return_exceptions=True — ошибка проглатывается
+        # disable collects with return_exceptions=True - the error is swallowed
         await manager.disable()
 
-        assert len(manager._handler_tasks) == 0, "handler_tasks должен быть пуст"
-        print("  [OK] HotReloadManager: handler tasks с return_exceptions=True (проглатываются)")
+        assert len(manager._handler_tasks) == 0, "handler_tasks must be empty"
+        print("  [OK] HotReloadManager: handler tasks with return_exceptions=True (swallowed)")
 
     # ------------------------------------------------------------------
-    # 14. PluginContext: cancel_tasks с return_exceptions=True
+    # 14. PluginContext: cancel_tasks with return_exceptions=True
     # ------------------------------------------------------------------
     async def test_plugin_context_cancel_tasks_return_exceptions(self):
-        """PluginContext.cancel_tasks собирает с return_exceptions=True.
+        """PluginContext.cancel_tasks collects with return_exceptions=True.
 
-        Готча: отменённые задачи могут выбросить CancelledError, но
-        return_exceptions=True проглатывает его. Это правильно для
-        cleanup, но означает, что вы не можете различить "отменено" и "упало".
+        Gotcha: Canceled tasks may throw CanceledError, but
+        return_exceptions=True swallows it. It's right for
+        cleanup, but means you can't differentiate between "cancelled" and "fallen".
         """
         mock_app = MagicMock()
         ctx = PluginContext(mock_app, "test_plugin")
@@ -618,18 +615,18 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
 
         await ctx.cancel_tasks()
 
-        assert len(ctx._tasks) == 0 or task not in ctx._tasks, "Задача должна быть отменена"
-        print("  [OK] PluginContext: cancel_tasks с return_exceptions=True")
+        assert len(ctx._tasks) == 0 or task not in ctx._tasks, "The task must be canceled"
+        print("  [OK] PluginContext: cancel_tasks with return_exceptions=True")
 
     # ------------------------------------------------------------------
-    # 15. RuleEngine: stop() очищает _bg_tasks, но не проверяет rule.task
+    # 15. RuleEngine: stop() clears _bg_tasks, but does not check rule.task
     # ------------------------------------------------------------------
     async def test_rule_engine_stop_clears_bg_tasks_not_rule_task(self):
-        """RuleEngine.stop() очищает _bg_tasks, но НЕ отменяет rule.task.
+        """RuleEngine.stop() clears _bg_tasks, but does NOT cancel rule.task.
 
-        Готча: stop() отменяет задачи в _bg_tasks, но rule.task — это
-        отдельная ссылка на ту же задачу. После stop() rule.task всё ещё
-        указывает на отменённую задачу, но не очищается.
+        Gotcha: stop() cancels tasks in _bg_tasks, but rule.task is
+        separate link to the same task. After stop() rule.task is still
+        indicates a canceled task, but is not cleared.
         """
         mock_app = MagicMock()
         mock_app.state = MagicMock()
@@ -645,57 +642,57 @@ class TestResourceCleanup(unittest.IsolatedAsyncioTestCase):
         engine.add_rule(rule)
         await engine.start()
 
-        # rule.task должен быть установлен
-        assert rule.task is not None, "rule.task должен быть установлен после start"
+        # rule.task must be installed
+        assert rule.task is not None, "rule.task must be set after start"
 
-        # stop отменяет _bg_tasks
+        # stop cancels _bg_tasks
         await engine.stop()
 
-        assert len(engine._bg_tasks) == 0, "_bg_tasks должен быть пуст"
-        # Но rule.task всё ещё указывает на отменённую задачу
-        assert rule.task is not None, "rule.task не очищается в stop()"
-        assert rule.task.cancelled() or rule.task.done(), "rule.task должен быть отменён"
-        print("  [OK] RuleEngine: stop() очищает _bg_tasks, но не rule.task")
+        assert len(engine._bg_tasks) == 0, "_bg_tasks must be empty"
+        # But rule.task still points to the canceled task
+        assert rule.task is not None, "rule.task is not cleared in stop()"
+        assert rule.task.cancelled() or rule.task.done(), "rule.task should be canceled"
+        print("  [OK] RuleEngine: stop() clears _bg_tasks, but not rule.task")
 
     # ------------------------------------------------------------------
-    # 16. MQTT: disconnect не очищает ACK-словари
+    # 16. MQTT: disconnect does not clear ACK dictionaries
     # ------------------------------------------------------------------
     async def test_mqtt_disconnect_does_not_clear_ack_dicts(self):
-        """MqttConnection.disconnect() не очищает _sub_acks/_unsub_acks.
+        """MqttConnection.disconnect() does not clear _sub_acks/_unsub_acks.
 
-        Готча: после disconnect, pending ACK-словари остаются. Если
-        произойдёт reconnect, старые Event'ы останутся в словарях,
-        но они никогда не будут разрешены (новые SUBACK получат новые mid).
-        Пул packet-id gmqtt при этом автоматически освобождается
-        в note_connected().
+        Gotcha: after disconnect, pending ACK dictionaries remain. If
+        a reconnect will occur, the old Events will remain in the dictionaries,
+        but they will never be resolved (new SUBACKs will get new mids).
+        The packet-id gmqtt pool is automatically released
+        in note_connected().
         """
         from kamio.core.mqtt_connection import MqttConnection
 
         conn = MqttConnection(broker_uri="mqtt://localhost:1883")
 
-        # Симулируем pending sub_ack
+        # Simulating pending sub_ack
         loop = asyncio.get_running_loop()
         event = asyncio.Event()
         conn._sub_acks[42] = event
 
         assert len(conn._sub_acks) == 1
 
-        # disconnect НЕ очищает _sub_acks
-        # (в реальности disconnect вызывает mqtt_client.disconnect(),
-        # но не трогает _sub_acks)
-        # Просто проверим, что словари не очищаются автоматически
-        assert len(conn._sub_acks) == 1, "_sub_acks не очищается при disconnect"
+        # disconnect does NOT clear _sub_acks
+        # (in reality disconnect calls mqtt_client.disconnect(),
+        # but does not touch _sub_acks)
+        # Let's just check that dictionaries are not cleared automatically
+        assert len(conn._sub_acks) == 1, "_sub_acks is not cleared when disconnecting"
         assert len(conn._unsub_acks) == 0
 
-        # ПРАВИЛЬНО: очищать вручную при необходимости
+        # CORRECT: Clean by hand if necessary.
         conn._sub_acks.clear()
         conn._unsub_acks.clear()
-        print("  [OK] MQTT disconnect не очищает ACK-словари (нужно вручную)")
+        print("  [OK] MQTT disconnect does not clear ACK dictionaries (need to be done manually)")
 
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("ДЕМО: Паттерны очистки ресурсов в Kamio")
+    print("DEMO: Resource cleanup patterns in Kamio")
     print("=" * 70)
     print()
 
@@ -703,5 +700,5 @@ if __name__ == "__main__":
 
     print()
     print("=" * 70)
-    print("ВСЕ ТЕСТЫ ЗАВЕРШЕНЫ — проверьте вывод выше на наличие [OK]")
+    print("ALL TESTS COMPLETE - check the output above for [OK]")
     print("=" * 70)

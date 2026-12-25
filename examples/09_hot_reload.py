@@ -1,25 +1,25 @@
 """
-09 — Hot Reload (горячая перезагрузка)
-=======================================
+09 - Hot Reload (hot reload)
+======================================================
 
-Демонстрирует систему горячей перезагрузки Kamio:
-    - app.watch_directory() для отслеживания правил (rules)
-    - app.watch_file() для отслеживания конфигурации (config)
+Demonstrates the Kamio hot reload system:
+    - app.watch_directory() to track rules
+    - app.watch_file() to monitor configuration (config)
     - app.enable_hot_reload() / app.disable_hot_reload()
     - make_rules_handler(), make_devices_handler(), make_config_handler()
-    - События Hot Reload на EventBus
+    - Hot Reload events on EventBus
 
-Запуск::
+Run::
     python examples/09_hot_reload.py
 
-Предварительно запустите MQTT-брокер на localhost:1883
-(например, ``docker run -p 1883:1883 eclipse-mosquitto``).
+Pre-start MQTT broker on localhost:1883
+(e.g. ``docker run -p 1883:1883 eclipse-mosquitto``).
 
-Для проверки горячего обновления:
-    1. Запустите пример — он создаст файлы rules/my_rules.py и config.json
-    2. Отредактируйте rules/my_rules.py (измените логику правила)
-    3. Сохраните файл — фреймворк автоматически перезагрузит правила
-    4. Отредактируйте config.json — конфигурация будет перезагружена
+To check for a hot update:
+    1. Run the example - it will create the rules/my_rules.py and config.json files
+    2. Edit rules/my_rules.py (change the rule logic)
+    3. Save the file - the framework will automatically reload the rules
+    4. Edit config.json - the configuration will be reloaded
 """
 
 from __future__ import annotations
@@ -34,48 +34,47 @@ from _bounded import run_bounded
 
 from kamio import KamioApp, Device, state
 
-# Настройка логирования
+# Setting up logging
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
 )
 logger = logging.getLogger("hot_reload_demo")
 
-# Директория для файлов, которые будем отслеживать
+# Directory for files that we will monitor
 DEMO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hot_reload_demo_files")
 
 
 # =====================================================================
-# Устройство для демонстрации
+# Demonstration device
 # =====================================================================
 
 
 class CounterDevice(Device):
-    """Простой счётчик для демонстрации горячего обновления правил."""
+    """A simple counter to demonstrate hot rules updates."""
 
-    count: int = state(default=0, writable=True, description="Значение счётчика")
-    threshold: int = state(default=5, writable=True, description="Порог срабатывания")
+    count: int = state(default=0, writable=True, description="Counter value")
+    threshold: int = state(default=5, writable=True, description="Operation threshold")
 
 
 # =====================================================================
-# Создание демонстрационных файлов
+# Creating demo files
 # =====================================================================
 
 
 def create_demo_files():
-    """Создаёт файлы правил и конфигурации для демонстрации.
+    """Creates rules and configuration files for demonstration.
 
-    В реальном проекте эти файлы уже существуют и редактируются
-    разработчиком. Здесь мы создаём их программно, чтобы пример
-    был самодостаточным.
+    In a real project, these files already exist and are edited
+    developer. Here we create them programmatically as an example
+    was self-sufficient.
     """
     os.makedirs(DEMO_DIR, exist_ok=True)
 
-    # --- Файл с правилами ---
-    rules_content = '''\
-"""
-Демонстрационные правила для hot reload.
-Отредактируйте этот файл и сохраните — правила перезагрузятся автоматически.
+    # --- File with rules ---
+    rules_content = '''"""
+Demo rules for hot reload.
+Edit this file and save - reload rules automatically.
 """
 from __future__ import annotations
 
@@ -83,21 +82,21 @@ from kamio import RuleEvent
 
 
 async def on_count_change(event: RuleEvent, app):
-    """Срабатывает при изменении поля 'count' на CounterDevice."""
+    """Fired when the 'count' field changes to CounterDevice."""
     count = event.get("count", 0)
-    # Получаем порог из конфигурации приложения
+    # Get the threshold from the application configuration
     threshold = app.config.get("counter.threshold", 5, cast=int)
     if count >= threshold:
-        app.logger.info(f"[RULE] Счётчик достиг порога {threshold}: count={count}")
+        app.logger.info(f"[RULE] The counter has reached the threshold {threshold}: count={count}")
     else:
-        app.logger.info(f"[RULE] Счётчик изменён: count={count} (порог {threshold})")
+        app.logger.info(f"[RULE] Counter changed: count={count} (threshold {threshold})")
 '''
     rules_path = os.path.join(DEMO_DIR, "my_rules.py")
     with open(rules_path, "w", encoding="utf-8") as f:
         f.write(rules_content)
-    logger.info(f"Создан файл правил: {rules_path}")
+    logger.info(f"Rules file created: {rules_path}")
 
-    # --- Файл конфигурации ---
+    # --- Configuration file ---
     config_data = {
         "counter": {
             "threshold": 5,
@@ -110,135 +109,135 @@ async def on_count_change(event: RuleEvent, app):
     config_path = os.path.join(DEMO_DIR, "config.json")
     with open(config_path, "w", encoding="utf-8") as f:
         json.dump(config_data, f, indent=2, ensure_ascii=False)
-    logger.info(f"Создан файл конфигурации: {config_path}")
+    logger.info(f"Configuration file created: {config_path}")
 
     return rules_path, config_path
 
 
 # =====================================================================
-# Кастомный обработчик для перезагрузки конфигурации
+# Custom handler for reload configuration
 # =====================================================================
 
 
 async def on_config_changed(file_path: str) -> None:
-    """Кастомный обработчик изменения конфигурации.
+    """Custom configuration change handler.
 
-    Вызывается при каждом сохранении отслеживаемого config-файла.
-    Здесь мы просто логируем событие — реальная логика может
-    перечитать конфигурацию и применить новые настройки.
+    Called every time the monitored config file is saved.
+    Here we are simply logging the event - real logic can
+    reread the configuration and apply the new settings.
     """
-    logger.info(f"[config_handler] Файл конфигурации изменён: {file_path}")
-    # Можно перечитать файл и обновить настройки:
+    logger.info(f"[config_handler] Configuration file changed: {file_path}")
+    # You can re-read the file and update the settings:
     #   with open(file_path) as f:
     #       new_config = json.load(f)
-    #   ... применить new_config ...
+    #   ... apply new_config ...
 
 
 # =====================================================================
-# Подписчики на события Hot Reload через EventBus
+# Subscribers to Hot Reload events via EventBus
 # =====================================================================
 
 
 async def on_hot_reload_rules(env: Dict[str, Any]) -> None:
-    """Событие hot_reload_rules — публикуется после успешной перезагрузки правил.
+    """Hot_reload_rules event - published after a successful reload of the rules.
 
-    Подписчик получает конверт {"type", "ts", "data"}.  Структура data:
-        - file_path: путь к перезагруженному файлу
-        - replaced:  количество заменённых правил
+    The subscriber receives an envelope {"type", "ts", "data"}.  data structure:
+        - file_path: path to the reloaded file
+        - replaced: number of replaced rules
     """
     data = env["data"]
     logger.info(
-        f"[EVENT] Правила перезагружены: {data.get('file_path')}, "
-        f"заменено: {data.get('replaced', 0)}"
+        f"[EVENT] Rules reloaded: {data.get('file_path')}, "
+        f"replaced by: {data.get('replaced', 0)}"
     )
 
 
 async def on_hot_reload_error(env: Dict[str, Any]) -> None:
-    """Событие hot_reload_error — публикуется при ошибке перезагрузки.
+    """Event hot_reload_error - published when a reload error occurs.
 
-    Структура env["data"]:
-        - file_path: путь к файлу, вызвавшему ошибку
-        - error:     строка ошибки
+    Structure env["data"]:
+        - file_path: path to the file that caused the error
+        - error: error string
     """
     data = env["data"]
-    logger.error(f"[EVENT] Ошибка hot reload: {data.get('file_path')}: {data.get('error')}")
+    logger.error(f"[EVENT] Hot reload error: {data.get('file_path')}: {data.get('error')}")
 
 
 # =====================================================================
-# Главный цикл
+# Main loop
 # =====================================================================
 
 
 async def main():
-    # --- Создаём демонстрационные файлы ---
+    # --- Create demo files ---
     rules_path, config_path = create_demo_files()
 
-    # --- Создаём приложение ---
+    # ---Creating an application ---
     app = KamioApp(mqtt_broker="mqtt://localhost:1883", client_id="hot_reload_demo")
 
-    # --- Подписка на события Hot Reload через EventBus ---
+    # --- Subscription to Hot Reload events via EventBus ---
     app.subscribe_event("hot_reload_rules", on_hot_reload_rules)
     app.subscribe_event("hot_reload_error", on_hot_reload_error)
 
-    # --- Регистрируем устройство ---
+    # --- Register the device ---
     app.register(CounterDevice)
 
-    # --- Настройка Hot Reload ---
+    # --- Hot Reload Settings ---
 
-    # 1. watch_directory() — отслеживаем *.py файлы в директории с правилами.
-    #    Используем make_rules_handler() — встроенный обработчик, который
-    #    находит функции с маркером _is_rule в файле и заменяет правила
-    #    в RuleEngine по совпадению имени функции.
+    # 1. watch_directory() — we monitor *.py files in the directory with the rules.
+    #    We use make_rules_handler() - a built-in handler that
+    #    finds functions with the _is_rule marker in the file and replaces the rules
+    #    in RuleEngine by matching the function name.
     rules_handler = app.hot_reload.make_rules_handler()
     app.watch_directory(DEMO_DIR, "*.py", rules_handler)
-    logger.info(f"Отслеживание директории правил: {DEMO_DIR}/*.py")
+    logger.info(f"Rules directory tracking: {DEMO_DIR}/*.py")
 
-    # 2. watch_file() — отслеживаем конкретный файл конфигурации.
-    #    Можно использовать make_config_handler() (встроенный) или
-    #    свой кастомный обработчик.
+    # 2. watch_file() - we monitor a specific configuration file.
+    #    You can use make_config_handler() (built-in) or
+    #    your custom handler.
     #
-    #    Вариант A: встроенный обработчик (перезагружает Config):
+    #    Option A: built-in handler (reloads Config):
     #       config_handler = app.hot_reload.make_config_handler()
     #
-    #    Вариант B: кастомный обработчик (полный контроль):
+    #    Option B: custom handler (full control):
     #       app.watch_file(config_path, on_config_changed)
     #
-    #    Используем кастомный для демонстрации:
+    #    We use a custom one for demonstration:
     app.watch_file(config_path, on_config_changed)
-    logger.info(f"Отслеживание файла конфигурации: {config_path}")
+    logger.info(f"Configuration file tracking: {config_path}")
 
-    # 3. Дополнительный пример: watch_directory для классов устройств
-    #    make_devices_handler() перезагружает классы Device из изменённых файлов.
-    #    Запущенные экземпляры продолжают работать со старым классом до перезапуска.
-    #    (Раскомментируйте для использования:)
+    # 3. Additional example: watch_directory for device classes
+    #    make_devices_handler() reloads Device classes from modified files.
+    #    Running instances continue to run with the old class until restarted.
+    #    (Uncomment for use:)
     # devices_handler = app.hot_reload.make_devices_handler()
     # app.watch_directory(DEMO_DIR, "*device*.py", devices_handler)
 
-    # --- Включаем Hot Reload ---
-    # Важно: вызывать после всех watch_file/watch_directory.
-    # Использует watchdog (OS-level events) если установлен, иначе polling.
+    # --- Enable Hot Reload ---
+    # Important: call after all watch_file/watch_directory.
+    # Uses watchdog (OS-level events) if installed, polling otherwise.
     app.enable_hot_reload()
-    logger.info("Hot Reload включён")
+    logger.info("Hot Reload enabled")
 
-    # Проверяем, что Hot Reload действительно включён
-    logger.info(f"Hot Reload активен: {app.hot_reload.is_enabled}")
-    logger.info(f"Отслеживаемые пути: {app.hot_reload.list_watched()}")
+    # Checking that Hot Reload is really enabled
+    logger.info(f"Hot Reload active: {app.hot_reload.is_enabled}")
+    logger.info(f"Tracked paths: {app.hot_reload.list_watched()}")
 
-    # --- Запуск приложения ---
+    # --- Start the application ---
     await app.start()
 
-    # --- Создаём устройство ---
+    # ---Create a device ---
     counter = await app.add_device("counter_1", CounterDevice)
 
-    # --- Демонстрация: изменяем счётчик ---
-    # Правило on_count_change (из my_rules.py) сработает при изменении count
-    logger.info("=== Демонстрация: изменяем count ===")
+    # --- Demo: changing the counter ---
+    # The on_count_change rule (from my_rules.py) will fire when count changes
+    logger.info("=== Demo: changing count ===")
 
     for i in range(1, 8):
         await counter.count.set(i)
         await asyncio.sleep(0.5)
 
-    # --- Дополнительные демонстрации ---
+    # ---Additional demos---
     await demo_reload_devices(app)
     await demo_reload_config(app, config_path)
     await demo_hot_reload_error_event(app)
@@ -246,86 +245,85 @@ async def main():
     demo_list_watched(app)
     demo_is_enabled(app)
 
-    # --- Инструкция для пользователя ---
-    logger.info("=== Hot Reload готов к тестированию ===")
-    logger.info(f"Отредактируйте файл: {rules_path}")
-    logger.info("  Например, измените сообщение в on_count_change")
-    logger.info("  и сохраните — правило перезагрузится автоматически.")
-    logger.info(f"Или отредактируйте: {config_path}")
-    logger.info("  Измените counter.threshold и сохраните.")
-    logger.info("Нажмите Ctrl+C для выхода.")
+    # ---User Instructions ---
+    logger.info("=== Hot Reload is ready for testing ===")
+    logger.info(f"Edit the file: {rules_path}")
+    logger.info("  For example, change the message in on_count_change")
+    logger.info("  and save - the reload rule is automatic.")
+    logger.info(f"Or edit: {config_path}")
+    logger.info("  Change counter.threshold and save.")
+    logger.info("Press Ctrl+C to exit.")
 
     # --- Hold ---
     try:
         while True:
             await asyncio.sleep(1)
     except (KeyboardInterrupt, asyncio.CancelledError):
-        logger.info("Останавливаемся...")
+        logger.info("Let's stop...")
 
-    # --- Отключение Hot Reload ---
-    # disable_hot_reload() — асинхронный, останавливает polling/observer
+    # --- Disabling Hot Reload ---
+    # disable_hot_reload() - asynchronous, stops polling/observer
     await app.disable_hot_reload()
-    logger.info("Hot Reload отключён")
+    logger.info("Hot Reload disabled")
 
     await app.stop()
 
-    # --- Очистка демонстрационных файлов (опционально) ---
-    # Раскомментируйте, чтобы удалить файлы после завершения:
+    # --- Cleanup demo files (optional) ---
+    # Uncomment to remove files when finished:
     # import shutil
     # shutil.rmtree(DEMO_DIR, ignore_errors=True)
 
 
 # =====================================================================
-# Демонстрация: reload_devices_from_file — перезагрузка классов устройств
+# Demo: reload_devices_from_file - reload device classes
 # =====================================================================
 
 
 async def demo_reload_devices(app):
-    """Показывает использование reload_devices_from_file().
+    """Shows the use of reload_devices_from_file().
 
-    reload_devices_from_file() загружает Python-модуль и находит
-    все классы, унаследованные от Device. Найденные классы заменяются
-    в DeviceRegistry (app.registry.classes).
+    reload_devices_from_file() loads a Python module and finds
+    all classes inherited from Device. Found classes are replaced
+    in DeviceRegistry(app.registry.classes).
 
-    Важно: запущенные экземпляры устройств продолжают использовать
-    старый класс до перезапуска. Новый класс применяется при следующем
+    Important: running device instances continue to use
+    old class before restart. The new class is applied the following
     add_device().
 
-    При ошибке загрузки выполняется откат к предыдущему состоянию реестра.
+    If load fails, the registry is rolled back to the previous state.
     """
-    logger.info("=== Демонстрация: reload_devices_from_file ===")
+    logger.info("=== Demo: reload_devices_from_file ===")
 
     from kamio.core.hot_reload import reload_devices_from_file
 
-    # Создаём временный файл с классом устройства
+    # Create a temporary file with the device class
     device_file = os.path.join(DEMO_DIR, "demo_device.py")
-    device_content = '''\
-"""Временный класс устройства для демонстрации reload_devices_from_file."""
+    device_content = '''"""Temporary device class for demonstration reload_devices_from_file."""
 from __future__ import annotations
 from kamio import Device, state
 
 
 class ReloadableDevice(Device):
-    """Устройство, которое можно перезагрузить через hot reload."""
-    value: int = state(default=0, writable=True, description="Значение")
+    """A device that can be reloaded via hot reload."""
+    value: int = state(default=0, writable=True, description="Value")
 '''
     with open(device_file, "w", encoding="utf-8") as f:
         f.write(device_content)
 
-    # До перезагрузки — класса ReloadableDevice нет в реестре
-    logger.info(f"Классы в реестре ДО: {list(app.registry.classes.keys())}")
+    # Before reload - the ReloadableDevice class is not in the registry
+    logger.info(f"Classes in the registry BEFORE: {list(app.registry.classes.keys())}")
 
-    # Перезагружаем — находим и регистрируем ReloadableDevice
+    # Reload - find and register ReloadableDevice
     success = await reload_devices_from_file(device_file, app)
-    logger.info(f"reload_devices_from_file вернул: {success}")
-    logger.info(f"Классы в реестре ПОСЛЕ: {list(app.registry.classes.keys())}")
+    logger.info(f"reload_devices_from_file returned: {success}")
+    logger.info(f"Classes in the registry AFTER: {list(app.registry.classes.keys())}")
 
     if "reloadabledevice" in app.registry.classes:
-        logger.info("ReloadableDevice успешно зарегистрирован!")
+        logger.info("ReloadableDevice has been successfully registered!")
     else:
-        logger.warning("ReloadableDevice не найден в реестре")
+        logger.warning("ReloadableDevice not found in registry")
 
-    # Очистка
+    # Cleanup
     try:
         os.remove(device_file)
     except OSError:
@@ -333,74 +331,74 @@ class ReloadableDevice(Device):
 
 
 # =====================================================================
-# Демонстрация: reload_config_from_file — перезагрузка конфигурации
+# Demo: reload_config_from_file - reload configuration
 # =====================================================================
 
 
 async def demo_reload_config(app, config_path):
-    """Показывает использование reload_config_from_file().
+    """Shows the use of reload_config_from_file().
 
-    reload_config_from_file() загружает JSON (или YAML) файл конфигурации
-    и публикует событие 'hot_reload_config' с новыми настройками.
-    Подписчики на это событие могут применить новые настройки.
+    reload_config_from_file() loads a JSON (or YAML) configuration file
+    and publishes the 'hot_reload_config' event with the new settings.
+    Subscribers to this event can apply the new settings.
     """
-    logger.info("\n=== Демонстрация: reload_config_from_file ===")
+    logger.info("\n=== Demo: reload_config_from_file ===")
 
     from kamio.core.hot_reload import reload_config_from_file
 
-    # Подписываемся на событие hot_reload_config
+    # Subscribe to the hot_reload_config event
     async def on_config_reloaded(env: Dict[str, Any]) -> None:
         data = env["data"]
-        logger.info(f"[hot_reload_config] Файл: {data.get('file_path')}")
+        logger.info(f"[hot_reload_config] File: {data.get('file_path')}")
         config = data.get("config", {})
-        logger.info(f"[hot_reload_config] Новые настройки: {config}")
+        logger.info(f"[hot_reload_config] New settings: {config}")
 
     app.subscribe_event("hot_reload_config", on_config_reloaded)
 
-    # Вызываем reload_config_from_file напрямую
+    # Call reload_config_from_file directly
     success = await reload_config_from_file(config_path, app)
-    logger.info(f"reload_config_from_file вернул: {success}")
+    logger.info(f"reload_config_from_file returned: {success}")
 
     await asyncio.sleep(0.3)
 
 
 # =====================================================================
-# Демонстрация: hot_reload_error event — событие ошибки перезагрузки
+# Demo: hot_reload_error event - reload error event
 # =====================================================================
 
 
 async def demo_hot_reload_error_event(app):
-    """Показывает публикацию события hot_reload_error при ошибке.
+    """Shows the hot_reload_error event is published when an error occurs.
 
-    При ошибке в обработчике hot-reload (например, синтаксическая ошибка
-    в Python-файле), HotReloadManager публикует событие 'hot_reload_error'
-    с информацией о файле и ошибке.
+    If there is an error in the hot-reload handler (for example, a syntax error
+    in a Python file), HotReloadManager publishes event 'hot_reload_error'
+    with information about the file and the error.
     """
-    logger.info("\n=== Демонстрация: hot_reload_error event ===")
+    logger.info("\n=== Demo: hot_reload_error event ===")
 
-    # Создаём файл с синтаксической ошибкой
+    # Creating a file with a syntax error
     bad_file = os.path.join(DEMO_DIR, "bad_rules.py")
     with open(bad_file, "w", encoding="utf-8") as f:
-        f.write("def broken(:\n    pass\n")  # Синтаксическая ошибка
+        f.write("def broken(:\n    pass\n")  # Syntax error
 
-    # Подписчик на hot_reload_error уже зарегистрирован в main()
-    # Дополнительно логируем
+    # A subscriber to hot_reload_error is already registered in main()
+    # Additionally we log
     error_received: list[str] = []
 
     async def on_error(env: Dict[str, Any]) -> None:
         error_received.append(env["data"].get("error", ""))
-        logger.info(f"[hot_reload_error demo] Ошибка: {env['data'].get('error')}")
+        logger.info(f"[hot_reload_error demo] Error: {env['data'].get('error')}")
 
     app.subscribe_event("hot_reload_error", on_error)
 
-    # Пытаемся перезагрузить файл с ошибкой
+    # Trying to reload a file with an error
     from kamio.core.hot_reload import reload_rules_from_file
 
     success = await reload_rules_from_file(bad_file, app)
-    logger.info(f"reload_rules_from_file для bad_rules.py вернул: {success} (ожидается False)")
-    logger.info(f"Ошибки перехвачены: {len(error_received)}")
+    logger.info(f"reload_rules_from_file for bad_rules.py returned: {success} (expected False)")
+    logger.info(f"Errors caught: {len(error_received)}")
 
-    # Очистка
+    # Cleanup
     try:
         os.remove(bad_file)
     except OSError:
@@ -408,93 +406,93 @@ async def demo_hot_reload_error_event(app):
 
 
 # =====================================================================
-# Демонстрация: debounce настройка
+# Demo: debounce setting
 # =====================================================================
 
 
 def demo_debounce_config():
-    """Показывает настройку debounce в HotReloadManager.
+    """Shows the debounce setting in the HotReloadManager.
 
-    debounce — задержка (в секундах) перед вызовом обработчика после
-    обнаружения изменения файла. Предотвращает множественные вызовы
-    при быстром сохранении (например, редактор сохраняет временный файл
-    и затем основной).
+    debounce — delay (in seconds) before calling the post handler
+    file change detection. Prevents multiple calls
+    when saving quickly (for example, the editor saves a temporary file
+    and then main).
 
-    По умолчанию debounce=0.3 (300 мс). Можно изменить через конструктор
-    HotReloadManager или через параметры app.enable_hot_reload().
+    By default debounce=0.3 (300 ms). Can be changed via the constructor
+    HotReloadManager or via app.enable_hot_reload() parameters.
     """
-    logger.info("=== Демонстрация: debounce настройка ===")
+    logger.info("=== Demo: debounce setting ===")
 
-    # Доступ к HotReloadManager через app.hot_reload
-    # debounce хранится в _debounce (приватный атрибут)
-    # poll_interval — интервал polling в секундах
-    logger.info("HotReloadManager параметры:")
-    logger.info(f"  debounce: {0.3} (по умолчанию, 300 мс задержка перед вызовом)")
-    logger.info(f"  poll_interval: {1.0} (по умолчанию, интервал polling)")
-    logger.info("  При watchdog доступен — используется OS-level events вместо polling")
-    logger.info("  debounce предотвращает дублирование при быстром сохранении")
+    # Access to HotReloadManager via app.hot_reload
+    # debounce is stored in _debounce (private attribute)
+    # poll_interval — polling interval in seconds
+    logger.info("HotReloadManager parameters:")
+    logger.info(f"  debounce: {0.3} (default, 300ms delay before calling)")
+    logger.info(f"  poll_interval: {1.0} (default, polling interval)")
+    logger.info("  When watchdog is available - OS-level events are used instead of polling")
+    logger.info("  debounce prevents duplication on quick saves")
 
-    # В реальном коде можно настроить:
+    # In real code you can configure:
     #   app = KamioApp(...)
-    #   app.hot_reload._debounce = 0.5  # 500 мс
-    #   app.hot_reload._poll_interval = 2.0  # polling каждые 2 сек
+    #   app.hot_reload._debounce = 0.5 # 500 ms
+    #   app.hot_reload._poll_interval = 2.0 # polling every 2 sec
 
-    logger.info("Демонстрация debounce завершена\n")
+    logger.info("Debounce demo completed\n")
 
 
 # =====================================================================
-# Демонстрация: list_watched — список отслеживаемых файлов
+# Demo: list_watched - list of watched files
 # =====================================================================
 
 
 def demo_list_watched(app):
-    """Показывает использование list_watched().
+    """Shows the use of list_watched().
 
-    list_watched() возвращает список всех путей, отслеживаемых
-    HotReloadManager. Включает как файлы (watch_file), так и
-    директории (watch_directory).
+    list_watched() returns a list of all paths being watched
+    HotReloadManager. Includes both files (watch_file) and
+    directory (watch_directory).
     """
-    logger.info("\n=== Демонстрация: list_watched ===")
+    logger.info("\n=== Demo: list_watched ===")
 
     watched = app.hot_reload.list_watched()
-    logger.info(f"Отслеживаемых путей: {len(watched)}")
+    logger.info(f"Tracked paths: {len(watched)}")
     for i, path in enumerate(watched):
-        # Определяем тип: файл или директория
+        # Determine the type: file or directory
         if os.path.isdir(path):
-            kind = "директория"
+            kind = "directory"
         elif os.path.isfile(path):
-            kind = "файл"
+            kind = "file"
         else:
-            kind = "не существует"
+            kind = "doesn't exist"
         logger.info(f"  {i+1}. [{kind}] {path}")
 
 
 # =====================================================================
-# Демонстрация: is_enabled property — проверка статуса
+# Demo: is_enabled property - checking status
 # =====================================================================
 
 
 def demo_is_enabled(app):
-    """Показывает использование свойства is_enabled.
+    """Indicates the use of the is_enabled property.
 
-    is_enabled возвращает True, если HotReloadManager активен
-    (вызван enable() и не вызван disable()). Позволяет проверить
-    статус перед операциями, зависящими от hot reload.
+    is_enabled returns True if HotReloadManager is active
+    (called by enable() and not called by disable()). Lets check
+    status before operations that depend on hot reload.
     """
-    logger.info("\n=== Демонстрация: is_enabled property ===")
+    logger.info("\n=== Demo: is_enabled property ===")
 
-    # Проверяем статус
+    # Checking the status
     enabled = app.hot_reload.is_enabled
     logger.info(f"HotReloadManager.is_enabled = {enabled}")
 
     if enabled:
-        logger.info("  → Hot Reload активен, файлы отслеживаются")
+        logger.info("  → Hot Reload is active, files are being monitored")
     else:
-        logger.info("  → Hot Reload неактивен, изменения не отслеживаются")
+        logger.info("  → Hot Reload is inactive, changes are not tracked")
 
-    # is_enabled — это property, доступное только для чтения
-    # Внутренне проверяет self._enabled
-    logger.info(f"  Внутренний флаг _enabled: {app.hot_reload._enabled}")
+    # is_enabled is a read-only property
+    # Internally checks self._enabled
+    logger.info(f"  Internal flag _enabled: {app.hot_reload._enabled}")
 
 
 if __name__ == "__main__":

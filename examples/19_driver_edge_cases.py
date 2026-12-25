@@ -1,58 +1,58 @@
 """
-19 — Driver Edge Cases (краевые случаи драйверов)
-==================================================
+19 - Driver Edge Cases
+=====================================================
 
-ГЛУБОКОЕ ПОГРУЖЕНИЕ для разработчиков фреймворка.
+DEEP DIVE for framework developers.
 
-Каждый драйвер в kamio имеет свои скрытые подводные камни.  Этот файл
-демонстрирует реальные краевые случаи, которые могут привести к зависанию,
-потере данных или тихим ошибкам в production.
+Each driver in kamio has its own hidden pitfalls.  This file
+demonstrates real edge cases that can lead to hangs,
+data loss or silent errors in production.
 
-ПОДВОХИ И КРАЕВЫЕ СЛУЧАИ:
+Pitfalls and edge cases:
 
     MockHardwareDriver:
-      1. failure_rate — вероятность сбоя КАЖДОЙ операции (connect/read/execute).
-         При failure_rate=1.0 ВСЕГДА падает, даже disconnect не спасёт.
-      2. connected=False по умолчанию — read/execute требуют connect() сначала.
-      3. read() возвращает RAW значение (self.state.get(field_name)), а НЕ dict.
-         В отличие от Modbus/Telnet/Serial, которые возвращают {"status": "ok", ...}.
+      1. failure_rate — probability of failure of EACH operation (connect/read/execute).
+         When failure_rate=1.0 it ALWAYS crashes, even disconnect won’t help.
+      2. connected=False by default - read/execute require connect() first.
+      3. read() returns a RAW value (self.state.get(field_name)), NOT a dict.
+         Unlike Modbus/Telnet/Serial which return {"status": "ok", ...}.
 
-    ModbusTCPDriver:
-      4. reconnect_attempts=max(0, int(reconnect_attempts)) — отрицательные
-         значения молча обрезаются до 0 (одна попытка, без ретраев).
-      5. _transaction обнуляется на 0xFFFF: (self._transaction + 1) & 0xFFFF.
-         После 65535-й транзакции ID сбрасывается в 0 — коллизия возможна.
-      6. _close_writer глотает ВСЕ исключения (except Exception: pass).
-         Ошибка закрытия сокета невидима — может быть утечка fd.
-      7. _reconnect() не имеет backoff — мгновенный retry после сбоя.
-         При сетевых проблемах это создаёт шквал попыток.
+    ModbusTCP Driver:
+      4. reconnect_attempts=max(0, int(reconnect_attempts)) - negative
+         values are silently trimmed to 0 (one attempt, no retries).
+      5. _transaction is reset to 0xFFFF: (self._transaction + 1) & 0xFFFF.
+         After the 65535th transaction, the ID is reset to 0 - a collision is possible.
+      6. _close_writer swallows ALL exceptions (except Exception: pass).
+         The socket close error is invisible - there may be an fd leak.
+      7. _reconnect() does not have a backoff - instant retry after a failure.
+         In case of network problems, this creates a flurry of attempts.
 
     TelnetDriver:
-      8. assert self.writer is not None в execute() — assert удаляется при
-         запуске с python -O.  В production writer может быть None после
-         неудачного _ensure_connected, и assert не сработает.
-      9. timeout при чтении пробрасывает TimeoutError — вызывающий код
-         обязан обрабатывать отсутствие ответа явно.
+      8. assert self.writer is not None in execute() - assert is removed when
+         running with python -O.  In production writer there can be None after
+         _ensure_connected fails, and assert will not work.
+      9. timeout when reading throws TimeoutError - calling code
+         must handle non-response explicitly.
 
-    SerialDriver:
-     10. asyncio.to_thread БЕЗ asyncio.wait_for — если pyserial зависнет,
-         to_thread блокирует поток навсегда.  Event loop не блокируется,
-         но операция никогда не завершится.
-     11. .decode(errors="replace") — тихо заменяет некорректные байты на U+FFFD.
-         Данные искажаются без уведомления.
+    Serial Driver:
+     10. asyncio.to_thread WITHOUT asyncio.wait_for - if pyserial hangs,
+         to_thread blocks the thread forever.  Event loop is not blocked,
+         but the operation will never complete.
+     11. .decode(errors="replace") - silently replaces incorrect bytes with U+FFFD.
+         Data is corrupted without notice.
 
     BaseDriver:
-     12. __aexit__ НЕ подавляет исключения (нет return True).
-         Если disconnect() падает, исключение вылетает из async with.
-     13. disconnect() во ВСЕХ драйверах глотает или логирует ошибки закрытия.
+     12. __aexit__ does NOT suppress exceptions (no return True).
+         If disconnect() crashes, an exception is raised from async with.
+     13. disconnect() in ALL drivers swallows or logs closing errors.
 
-ПРАВИЛЬНЫЙ ПОДХОД:
-  - Оборачивать asyncio.to_thread в asyncio.wait_for.
-  - Логировать ошибки disconnect, но не падать.
-  - Не использовать assert в production-коде для проверки инвариантов.
-  - Проверять возвращаемый тип от driver.read() — может быть dict ИЛИ raw.
+RIGHT APPROACH:
+  - Wrap asyncio.to_thread in asyncio.wait_for.
+  - Log disconnect errors, but don't crash.
+  - Do not use assert in production code to check invariants.
+  - Check the return type from driver.read() - can be dict OR raw.
 
-Запуск (БЕЗ MQTT-брокера)::
+Run (WITHOUT MQTT broker)::
 
     python examples/19_driver_edge_cases.py
 """
@@ -77,48 +77,48 @@ logger = logging.getLogger("example.19")
 
 
 # ============================================================================
-# 1. MockHardwareDriver: failure_rate и connected state
+# 1. MockHardwareDriver: failure_rate and connected state
 # ============================================================================
 
 
 async def demo_mock_failure_rate():
-    """failure_rate=1.0 — КАЖДАЯ операция падает, включая connect."""
+    """failure_rate=1.0 - EVERY operation fails, including connect."""
     print("\n--- 1. MockHardwareDriver: failure_rate=1.0 ---")
 
-    # НЕПРАВИЛЬНО: ожидать, что failure_rate влияет только на read/execute
+    # WRONG: Expect failure_rate to only affect read/execute
     driver = MockHardwareDriver(failure_rate=1.0, latency_range=(0, 0.001))
     try:
         await driver.connect()
-        assert False, "connect() должен был упасть при failure_rate=1.0"
+        assert False, "connect() should have failed at failure_rate=1.0"
     except ConnectionError as e:
-        # ПРАВИЛЬНО: failure_rate применяется и к connect()
-        print(f"  connect() упал как ожидается: {e}")
+        # CORRECT: failure_rate also applies to connect()
+        print(f"  connect() failed as expected: {e}")
         assert "Mock connection failed" in str(e)
 
-    # connected остаётся False после неудачного connect
-    assert driver.connected is False, "connected должен быть False после неудачного connect"
+    # connected remains False after unsuccessful connect
+    assert driver.connected is False, "connected should be False after connect fails"
 
-    # read/execute падают с RuntimeError, если не connected
+    # read/execute fails with RuntimeError if not connected
     driver2 = MockHardwareDriver(failure_rate=0.0, latency_range=(0, 0.001))
     try:
         await driver2.read("temperature")
-        assert False, "read() должен упасть без connect()"
+        assert False, "read() should fail without connect()"
     except RuntimeError as e:
-        print(f"  read() без connect(): {e}")
+        print(f"  read() without connect(): {e}")
         assert "not connected" in str(e)
 
     await driver2.disconnect()
-    print("  OK: failure_rate и connected проверены")
+    print("  OK: failure_rate and connected are checked")
 
 
 # ============================================================================
-# 2. MockHardwareDriver: read() возвращает RAW, а не dict
+# 2. MockHardwareDriver: read() returns RAW, not dict
 # ============================================================================
 
 
 async def demo_mock_raw_return():
-    """read() возвращает raw значение, а не dict — отличие от других драйверов."""
-    print("\n--- 2. MockHardwareDriver: read() возвращает raw, не dict ---")
+    """read() returns a raw value, not a dict - unlike other drivers."""
+    print("\n--- 2. MockHardwareDriver: read() returns raw, not dict ---")
 
     driver = MockHardwareDriver(
         failure_rate=0.0,
@@ -129,59 +129,59 @@ async def demo_mock_raw_return():
 
     result = await driver.read("temperature")
 
-    # НЕПРАВИЛЬНО: ожидать {"status": "ok", "field": "temperature", "data": 23.5}
+    # WRONG: expect {"status": "ok", "field": "temperature", "data": 23.5}
     # assert result["status"] == "ok"  # ← AttributeError: 'float' object has no attribute '__getitem__'
 
-    # ПРАВИЛЬНО: MockHardwareDriver.read() возвращает raw значение
-    assert result == 23.5, f"Ожидали 23.5, получили {result!r}"
-    assert not isinstance(result, dict), "Mock read() возвращает raw, не dict"
-    print(f"  read('temperature') = {result!r} (raw float, не dict)")
+    # CORRECT: MockHardwareDriver.read() returns raw value
+    assert result == 23.5, f"Expected 23.5, received {result!r}"
+    assert not isinstance(result, dict), "Mock read() returns raw, not dict"
+    print(f"  read('temperature') = {result!r} (raw float, not dict)")
 
-    # execute() возвращает dict, а read() — raw
+    # execute() returns dict and read() returns raw
     exec_result = await driver.execute("set_temperature", {"value": 25.0})
-    assert isinstance(exec_result, dict), "execute() возвращает dict"
+    assert isinstance(exec_result, dict), "execute() returns dict"
     assert exec_result["status"] == "ok"
     print(f"  execute('set_temperature') = {exec_result} (dict)")
 
-    # Сравнение с Modbus: Modbus.read() возвращает dict
+    # Comparison with Modbus: Modbus.read() returns dict
     modbus = ModbusTCPDriver("127.0.0.1", reconnect_attempts=0)
-    # Не подключаем — просто проверяем тип возвращаемого значения по коду
-    # Modbus.read() всегда возвращает {"status": "ok", "field": ..., "data": ...}
-    print("  Modbus.read() возвращает dict (см. исходный код), Mock.read() — raw")
+    # We don’t connect it - we just check the return value type using the code
+    # Modbus.read() always returns {"status": "ok", "field": ..., "data": ...}
+    print("  Modbus.read() returns dict (see source code), Mock.read() returns raw")
 
     await driver.disconnect()
-    print("  OK: raw vs dict возвращаемые типы проверены")
+    print("  OK: raw vs dict return types checked")
 
 
 # ============================================================================
-# 3. ModbusTCPDriver: reconnect_attempts обрезается до 0
+# 3. ModbusTCPDriver: reconnect_attempts is cut to 0
 # ============================================================================
 
 
 async def demo_modbus_reconnect_clamped():
-    """reconnect_attempts=max(0, int(reconnect_attempts)) — отрицательные → 0."""
+    """reconnect_attempts=max(0, int(reconnect_attempts)) - negative → 0."""
     print("\n--- 3. ModbusTCPDriver: reconnect_attempts clamped ---")
 
-    # НЕПРАВИЛЬНО: передать отрицательное значение, ожидая "бесконечные ретраи"
+    # WRONG: pass a negative value, expecting "infinite retries"
     driver = ModbusTCPDriver("127.0.0.1", reconnect_attempts=-5)
 
-    # ПРАВИЛЬНО: отрицательное значение молча обрезается до 0
-    assert driver.reconnect_attempts == 0, f"Ожидали 0, получили {driver.reconnect_attempts}"
+    # CORRECT: A negative value is silently truncated to 0
+    assert driver.reconnect_attempts == 0, f"Expected 0, received {driver.reconnect_attempts}"
     print(f"  reconnect_attempts=-5 → clamped to {driver.reconnect_attempts}")
 
-    # reconnect_attempts=0 означает ОДНУ попытку (range(0+1) = [0])
-    # Цикл в _transaction_exchange: for attempt in range(self.reconnect_attempts + 1)
-    # При reconnect_attempts=0: range(1) = [0] — одна попытка, без ретрая
+    # reconnect_attempts=0 means ONE attempt (range(0+1) = [0])
+    # Loop in _transaction_exchange: for attempt in range(self.reconnect_attempts + 1)
+    # When reconnect_attempts=0: range(1) = [0] - one attempt, no retry
     driver2 = ModbusTCPDriver("127.0.0.1", reconnect_attempts=0)
     assert driver2.reconnect_attempts == 0
-    print(f"  reconnect_attempts=0 → {driver2.reconnect_attempts} (одна попытка, без ретрая)")
+    print(f"  reconnect_attempts=0 → {driver2.reconnect_attempts} (one attempt, no retry)")
 
-    # При reconnect_attempts=2: range(3) = [0, 1, 2] — три попытки
+    # With reconnect_attempts=2: range(3) = [0, 1, 2] - three attempts
     driver3 = ModbusTCPDriver("127.0.0.1", reconnect_attempts=2)
     assert driver3.reconnect_attempts == 2
-    print(f"  reconnect_attempts=2 → {driver3.reconnect_attempts} (три попытки)")
+    print(f"  reconnect_attempts=2 → {driver3.reconnect_attempts} (three attempts)")
 
-    print("  OK: reconnect_attempts clamping проверен")
+    print("  OK: reconnect_attempts clamping checked")
 
 
 # ============================================================================
@@ -190,182 +190,184 @@ async def demo_modbus_reconnect_clamped():
 
 
 async def demo_modbus_transaction_wrap():
-    """_transaction обнуляется на 0xFFFF через маску & 0xFFFF."""
+    """_transaction is reset to 0xFFFF via the mask & 0xFFFF."""
     print("\n--- 4. ModbusTCPDriver: transaction ID wraps at 0xFFFF ---")
 
     driver = ModbusTCPDriver("127.0.0.1", reconnect_attempts=0)
 
-    # Устанавливаем transaction близко к границе
+    # Setting transaction close to the border
     driver._transaction = 0xFFFE  # 65534
 
-    # НЕПРАВИЛЬНО: ожидать, что transaction монотонно растёт
-    # ПРАВИЛЬНО: (self._transaction + 1) & 0xFFFF — обнуляется после 65535
+    # WRONG: expect transaction to grow monotonically
+    # CORRECT: (self._transaction + 1) & 0xFFFF - resets to zero after 65535
 
-    # Симулируем инкремент (код из _exchange_once)
+    # Simulating an increment (code from _exchange_once)
     driver._transaction = (driver._transaction + 1) & 0xFFFF
-    assert driver._transaction == 0xFFFF, f"Ожидали 0xFFFF, получили {driver._transaction:#x}"
-    print(f"  После 0xFFFE + 1 = {driver._transaction:#x} (0xFFFF, максимум)")
+    assert driver._transaction == 0xFFFF, f"Expected 0xFFFF, received {driver._transaction:#x}"
+    print(f"  After 0xFFFE + 1 = {driver._transaction:#x} (0xFFFF, maximum)")
 
-    # Следующий инкремент — обнуление
+    # The next increment is zeroing
     driver._transaction = (driver._transaction + 1) & 0xFFFF
-    assert driver._transaction == 0, f"Ожидали 0 (wrap), получили {driver._transaction:#x}"
-    print(f"  После 0xFFFF + 1 = {driver._transaction:#x} (WRAP к 0!)")
+    assert driver._transaction == 0, f"Expected 0 (wrap), received {driver._transaction:#x}"
+    print(f"  After 0xFFFF + 1 = {driver._transaction:#x} (WRAP to 0!)")
 
-    # ПОДВОХ: после 65535 транзакций ID сбрасывается в 0.
-    # Если старый ответ с tid=0 ещё в буфере, произойдёт ложное совпадение.
-    print("  ВНИМАНИЕ: wrap может вызвать коллизию tid при долгой работе")
+    # THE CATCH: after 65535 transactions, the ID is reset to 0.
+    # If the old response with tid=0 is still in the buffer, a false match will occur.
+    print("  WARNING: wrap may cause tid collision when running for a long time")
 
-    print("  OK: transaction ID wrap проверен")
+    print("  OK: transaction ID wrap checked")
 
 
 # ============================================================================
-# 5. ModbusTCPDriver: _close_writer глотает ВСЕ исключения
+# 5. ModbusTCPDriver: _close_writer swallows ALL exceptions
 # ============================================================================
 
 
 async def demo_modbus_close_writer_swallows():
-    """_close_writer глотает ВСЕ исключения — ошибки закрытия невидимы."""
-    print("\n--- 5. ModbusTCPDriver: _close_writer глотает исключения ---")
+    """_close_writer swallows ALL exceptions - closing errors are invisible."""
+    print("\n--- 5. ModbusTCPDriver: _close_writer swallows exceptions ---")
 
     driver = ModbusTCPDriver("127.0.0.1", reconnect_attempts=0)
 
-    # Создаём фейковый writer, который падает при close/wait_closed
+    # We create a fake writer that crashes when close/wait_closed
     fake_writer = MagicMock()
     fake_writer.close.side_effect = OSError("Socket broken")
     fake_writer.wait_closed = AsyncMock(side_effect=RuntimeError("Already closed"))
     driver._writer = fake_writer
     driver._reader = MagicMock()
 
-    # НЕПРАВИЛЬНО: ожидать, что _close_writer сообщит об ошибке
-    # ПРАВИЛЬНО: except Exception: pass — все ошибки молча проглатываются
-    await driver._close_writer()  # не падает, несмотря на ошибки
+    # WRONG: expect _close_writer to report an error
+    # CORRECT: except Exception: pass - all errors are silently swallowed
+    await driver._close_writer()  # doesn't crash despite errors
 
-    # writer и reader обнуляются в любом случае
-    assert driver._writer is None, "writer должен быть None после _close_writer"
-    assert driver._reader is None, "reader должен быть None после _close_writer"
-    print("  _close_writer() проглотил OSError и RuntimeError без уведомления")
-    print("  writer и reader обнулены в любом случае")
+    # writer and reader are reset anyway
+    assert driver._writer is None, "writer must be None after _close_writer"
+    assert driver._reader is None, "reader must be None after _close_writer"
+    print("  _close_writer() swallowed OSError and RuntimeError without notice")
+    print("  writer and reader are reset anyway")
 
-    # ПОДВОХ: close() был вызван, но wait_closed() не был (close упал первым)
-    # В реальности это может означать утечку файлового дескриптора
+    # THE CATCH: close() was called, but wait_closed() was not (close fell first)
+    # In reality, this could mean a file descriptor leak.
     fake_writer.close.assert_called_once()
-    print("  ВНИМАНИЕ: close() вызван, но wait_closed() не выполнен — возможна утечка fd")
+    print("  WARNING: close() is called, but wait_closed() is not executed - possible fd leak")
 
-    print("  OK: _close_writer exception swallowing проверен")
+    print("  OK: _close_writer exception swallowing checked")
 
 
 # ============================================================================
-# 6. ModbusTCPDriver: _reconnect без backoff
+# 6. ModbusTCPDriver: _reconnect without backoff
 # ============================================================================
 
 
 async def demo_modbus_no_backoff():
-    """_reconnect() не имеет backoff — мгновенный retry после сбоя."""
-    print("\n--- 6. ModbusTCPDriver: _reconnect без backoff ---")
+    """_reconnect() does not have a backoff - instant retry after a failure."""
+    print("\n--- 6. ModbusTCPDriver: _reconnect without backoff ---")
 
     driver = ModbusTCPDriver("127.0.0.1", reconnect_attempts=2)
 
-    # _reconnect просто вызывает _close_writer + _open_connection
-    # Никакого asyncio.sleep между попытками нет.
-    # В _transaction_exchange цикл ретраев тоже без задержки:
+    # _reconnect simply calls _close_writer + _open_connection
+    # There is no asyncio.sleep between attempts.
+    # In _transaction_exchange the retry cycle is also without delay:
     #   for attempt in range(self.reconnect_attempts + 1):
     #       try: return await self._exchange_once(pdu)
     #       except ...:
     #           if attempt < self.reconnect_attempts:
-    #               await self._reconnect()  # ← без sleep!
+    #               await self._reconnect() # ← without sleep!
     #               continue
 
-    # Сравнение с TelnetDriver, который ИМЕЕТ backoff:
+    # Comparison with TelnetDriver, which HAS backoff:
     telnet = TelnetDriver("127.0.0.1")
-    assert hasattr(telnet, "_reconnect_delay_base"), "TelnetDriver имеет _reconnect_delay_base"
-    print(f"  TelnetDriver: _reconnect_delay_base={telnet._reconnect_delay_base} (есть backoff)")
+    assert hasattr(telnet, "_reconnect_delay_base"), "TelnetDriver has _reconnect_delay_base"
+    print(
+        f"  TelnetDriver: _reconnect_delay_base={telnet._reconnect_delay_base} (backoff available)"
+    )
 
-    # ModbusTCPDriver не имеет никакого delay
-    assert not hasattr(driver, "_reconnect_delay_base"), "ModbusTCPDriver НЕ имеет backoff"
-    print("  ModbusTCPDriver: НЕТ backoff в _reconnect (мгновенный retry)")
+    # ModbusTCPDriver has no delay
+    assert not hasattr(driver, "_reconnect_delay_base"), "ModbusTCPDriver does NOT have backoff"
+    print("  ModbusTCPDriver: NO backoff in _reconnect (instant retry)")
 
-    # ПРАВИЛЬНЫЙ ПОДХОД: добавить задержку вручную при использовании
-    print("  ПРАВИЛЬНО: добавьте asyncio.sleep перед повторным подключением")
+    # RIGHT APPROACH: Add delay manually when using
+    print("  CORRECT: Add asyncio.sleep before reconnecting")
 
-    print("  OK: отсутствие backoff проверено")
+    print("  OK: absence of backoff is checked")
 
 
 # ============================================================================
-# 7. TelnetDriver: assert в production (удаляется с -O)
+# 7. TelnetDriver: assert in production (removed with -O)
 # ============================================================================
 
 
 async def demo_telnet_assert_in_production():
-    """assert в execute() удаляется при python -O — writer может быть None."""
-    print("\n--- 7. TelnetDriver: assert удаляется с -O ---")
+    """assert in execute() is removed with python -O - writer can be None."""
+    print("\n--- 7. TelnetDriver: assert is removed with -O ---")
 
-    # В TelnetDriver.execute():
+    # In TelnetDriver.execute():
     #   await self._ensure_connected()
     #   assert self.writer is not None and self.reader is not None
     #
-    # Если _ensure_connected() не смог подключиться, но не поднял исключение
-    # (например, max_reconnect_attempts=0), assert — единственная защита.
-    # С python -O assert удаляется → writer=None → AttributeError в .write()
+    # If _ensure_connected() failed to connect but did not raise an exception
+    # (for example, max_reconnect_attempts=0), assert is the only defense.
+    # With python -O the assert is removed -> writer=None -> AttributeError in .write()
 
     driver = TelnetDriver("127.0.0.1", max_reconnect_attempts=0)
 
-    # НЕПРАВИЛЬНО: полагаться на assert для проверки инвариантов в production
-    # ПРАВИЛЬНО: использовать явный if-raise
+    # WRONG: Relying on assert to test invariants in production
+    # CORRECT: use explicit if-raise
     #
-    # Демонстрация: _ensure_connected с max_reconnect_attempts=0
-    # Если writer=None и reader=None, _ensure_connected вызывает disconnect
-    # (no-op), затем цикл range(1, 0+1)=range(1,1)=[] — НИ ОДНОЙ попытки!
-    # → writer остаётся None → assert ловит (БЕЗ -O)
+    # Demo: _ensure_connected with max_reconnect_attempts=0
+    # If writer=None and reader=None, _ensure_connected calls disconnect
+    # (no-op), then loop range(1, 0+1)=range(1,1)=[] - NOT ONE try!
+    # → writer remains None → assert catches (WITHOUT -O)
 
-    # Симулируем: writer=None → _ensure_connected → disconnect (no-op) →
-    # range(1, 1) = [] → нет попыток → writer всё ещё None
+    # Let's simulate: writer=None → _ensure_connected → disconnect (no-op) →
+    # range(1, 1) = [] → no attempts → writer is still None
     assert driver.writer is None
     assert driver.reader is None
 
-    # _ensure_connected с max_reconnect_attempts=0 не делает попыток
+    # _ensure_connected with max_reconnect_attempts=0 makes no attempts
     try:
         await driver._ensure_connected()
-        # Если мы здесь, writer всё ещё None
-        # assert self.writer is not None — единственная защита (БЕЗ -O)
-        assert driver.writer is None, "writer должен быть None после неудачного _ensure_connected"
-        print("  _ensure_connected() с max_reconnect_attempts=0: writer остался None")
-        print("  assert self.writer is not None — единственная защита (БЕЗ -O)")
-        print("  С python -O: assert удалён → AttributeError в writer.write()")
+        # If we are here, writer is still None
+        # assert self.writer is not None - the only protection (WITHOUT -O)
+        assert driver.writer is None, "writer should be None after _ensure_connected fails"
+        print("  _ensure_connected() with max_reconnect_attempts=0: writer remains None")
+        print("  assert self.writer is not None - the only protection (WITHOUT -O)")
+        print("  With python -O: assert removed → AttributeError in writer.write()")
     except Exception as e:
-        print(f"  _ensure_connected() поднял: {e}")
+        print(f"  _ensure_connected() raised: {e}")
 
-    print("  OK: assert в production проверен")
+    print("  OK: assert in production is checked")
 
 
 # ============================================================================
-# 8. TelnetDriver: timeout чтения пробрасывает TimeoutError
+# 8. TelnetDriver: read timeout throws TimeoutError
 # ============================================================================
 
 
 async def demo_telnet_timeout_returns_ok():
-    """timeout при чтении пробрасывается как TimeoutError (не status=ok)."""
+    """timeout when reading is raised as TimeoutError (not status=ok)."""
     print("\n--- 8. TelnetDriver: timeout → TimeoutError ---")
 
-    # В TelnetDriver._read_line():
+    # In TelnetDriver._read_line():
     #   try:
     #       line = await asyncio.wait_for(self.reader.readline(), timeout=self.timeout)
     #   except asyncio.TimeoutError:
     #       raise TimeoutError(f"Telnet read timed out after {self.timeout}s")
     #
-    # TimeoutError пробрасывается из execute() — вызывающий код должен
-    # явно обработать отсутствие ответа, а не получать фиктивный status=ok.
+    # TimeoutError is raised from execute() - the calling code must
+    # explicitly handle no response rather than receiving a bogus status=ok.
 
-    # Демонстрация через mock
+    # Demonstration via mock
     driver = TelnetDriver("127.0.0.1", timeout=0.05)
 
-    # Создаём фейковый reader/writer
+    # Creating a fake reader/writer
     fake_reader = MagicMock()
     fake_writer = MagicMock()
     fake_writer.is_closing.return_value = False
     fake_writer.write = MagicMock()
     fake_writer.drain = AsyncMock()
 
-    # readline() будет висеть дольше timeout
+    # readline() will hang longer than timeout
     async def slow_readline():
         await asyncio.sleep(10)
         return b"late response\n"
@@ -376,122 +378,122 @@ async def demo_telnet_timeout_returns_ok():
 
     with pytest.raises(TimeoutError, match="timed out"):
         await driver.execute("request", {"payload": "get_status"})
-    print("  execute() при timeout: TimeoutError проброшен")
+    print("  execute() with timeout: TimeoutError thrown")
 
-    # ВАЖНО: при timeout соединение закрывается (_read_line вызывает
-    # disconnect), чтобы поздний ответ не «съехал» на следующую команду.
+    # IMPORTANT: with timeout the connection is closed (_read_line calls
+    # disconnect) so that the late response does not “move” to the next command.
     assert driver.writer is None and driver.reader is None
-    print("  ВАЖНО: соединение закрыто — буферизованный поздний ответ не")
-    print("        попадёт в следующую команду")
+    print("  IMPORTANT: connection closed - buffered late response not")
+    print("        will end up in the next command")
 
-    # ПРАВИЛЬНЫЙ ПОДХОД: обрабатывать TimeoutError явно
+    # CORRECT APPROACH: Handle TimeoutError explicitly
     try:
-        # Следующий execute() переподключится через _ensure_connected()
-        # (здесь — снова на фейковые потоки).
+        # The next execute() will reconnect via _ensure_connected()
+        # (here again on fake streams).
         driver.reader = fake_reader
         driver.writer = fake_writer
         await driver.execute("request", {"payload": "get_status"})
     except TimeoutError as e:
-        print(f"  ПРАВИЛЬНО: перехвачен TimeoutError: {e}")
+        print(f"  CORRECT: caught TimeoutError: {e}")
 
-    print("  OK: timeout → TimeoutError проверен")
+    print("  OK: timeout -> TimeoutError checked")
 
 
 # ============================================================================
-# 9. SerialDriver: asyncio.to_thread БЕЗ wait_for (может зависнуть)
+# 9. SerialDriver: asyncio.to_thread WITHOUT wait_for (may freeze)
 # ============================================================================
 
 
 async def demo_serial_no_async_timeout():
-    """SerialDriver.read/execute используют to_thread без wait_for — зависание."""
-    print("\n--- 9. SerialDriver: to_thread без wait_for ---")
+    """SerialDriver.read/execute use to_thread without wait_for - hangs."""
+    print("\n--- 9. SerialDriver: to_thread without wait_for ---")
 
-    # В SerialDriver.read():
+    # In SerialDriver.read():
     #   response = await asyncio.to_thread(_write_read)
     #
-    # НЕТ asyncio.wait_for вокруг to_thread!
-    # Если pyserial зависнет (устройство не отвечает, кабель оборван),
-    # to_thread блокирует поток навсегда.  Event loop не блокируется,
-    # но операция никогда не завершится.
+    # NO asyncio.wait_for around to_thread!
+    # If pyserial freezes (device not responding, cable broken),
+    # to_thread blocks the thread forever.  Event loop is not blocked,
+    # but the operation will never complete.
 
-    # Демонстрация: симулируем зависший to_thread
+    # Demo: simulating a stuck to_thread
     print("  SerialDriver.read() → await asyncio.to_thread(_write_read)")
-    print("  НЕТ asyncio.wait_for — операция может висеть вечно")
-    print("  Event loop не блокируется, но задача никогда не завершится")
+    print("  NO asyncio.wait_for - the operation can hang forever")
+    print("  The event loop does not block, but the task will never complete")
 
-    # ПРАВИЛЬНЫЙ ПОДХОД: обернуть в wait_for
+    # CORRECT APPROACH: wrap in wait_for
     async def simulated_blocking_read():
-        # Симулируем зависший pyserial
+        # Simulating a frozen pyserial
         await asyncio.sleep(999)
         return "never"
 
-    # НЕПРАВИЛЬНО:
+    # WRONG:
     # result = await asyncio.to_thread(blocking_serial_read)
 
-    # ПРАВИЛЬНО:
+    # CORRECT:
     try:
         result = await asyncio.wait_for(simulated_blocking_read(), timeout=0.1)
     except asyncio.TimeoutError:
-        print("  ПРАВИЛЬНО: asyncio.wait_for(timeout=0.1) → TimeoutError через 0.1с")
-        print("  Это позволяет обработать зависание, а не ждать вечно")
+        print("  CORRECT: asyncio.wait_for(timeout=0.1) → TimeoutError in 0.1s")
+        print("  This allows the hang to be handled rather than waiting forever")
 
-    print("  OK: отсутствие wait_for в SerialDriver проверено")
+    print("  OK: missing wait_for in SerialDriver checked")
 
 
 # ============================================================================
-# 10. SerialDriver: errors="replace" тихо искажает данные
+# 10. SerialDriver: errors="replace" silently corrupts data
 # ============================================================================
 
 
 async def demo_serial_errors_replace():
-    """decode(errors='replace') тихо заменяет некорректные байты на U+FFFD."""
-    print("\n--- 10. SerialDriver: errors='replace' искажает данные ---")
+    """decode(errors='replace') silently replaces invalid bytes with U+FFFD."""
+    print("\n--- 10. SerialDriver: errors='replace' corrupts data ---")
 
-    # В SerialDriver.read() и execute():
+    # In SerialDriver.read() and execute():
     #   return _readline_bounded(self.ser, self.read_limit).decode(errors="replace").strip()
     #
-    # errors="replace" заменяет байты, не образующие валидный UTF-8, на U+FFFD ().
-    # Это ТИХОЕ искажение — никаких исключений, просто мусор в данных.
+    # errors="replace" replaces bytes that do not form a valid UTF-8 with U+FFFD().
+    # This is a SILENT distortion - no exceptions, just garbage in the data.
 
-    # Демонстрация
+    # Demonstration
     bad_bytes = b"\xff\xfe\xfd\x00garbage\xff"
     decoded = bad_bytes.decode(errors="replace")
 
-    # НЕПРАВИЛЬНО: ожидать, что decode сообщит об ошибке
-    # ПРАВИЛЬНО: errors="replace" тихо заменяет
-    assert "\ufffd" in decoded, "Должен содержать U+FFFD (заменяющий символ)"
+    # WRONG: expect decode to report an error
+    # CORRECT: errors="replace" silently replaces
+    assert "\ufffd" in decoded, "Must contain U+FFFD (replacement character)"
     print(f"  b'\\xff\\xfe\\xfd\\x00garbage\\xff'.decode(errors='replace') = {decoded!r}")
-    print(f"  Содержит U+FFFD: {chr(0xFFFD) in decoded}")
+    print(f"  Contains U+FFFD: {chr(0xFFFD) in decoded}")
 
-    # Сравнение: errors="strict" (по умолчанию) — поднимает UnicodeDecodeError
+    # Comparison: errors="strict" (default) - raises UnicodeDecodeError
     try:
         bad_bytes.decode(errors="strict")
-        assert False, "Должен был упасть UnicodeDecodeError"
+        assert False, "UnicodeDecodeError should have been thrown"
     except UnicodeDecodeError as e:
         print(f"  decode(errors='strict') → UnicodeDecodeError: {e}")
-        print("  ПРАВИЛЬНО: использовать errors='strict' и обрабатывать исключение")
+        print("  CORRECT: use errors='strict' and handle the exception")
 
-    print("  OK: errors='replace' silent corruption проверен")
+    print("  OK: errors='replace' silent corruption checked")
 
 
 # ============================================================================
-# 11. BaseDriver: __aexit__ не подавляет исключения disconnect
+# 11. BaseDriver: __aexit__ does not suppress disconnect exceptions
 # ============================================================================
 
 
 async def demo_base_aexit_no_suppress():
-    """__aexit__ не возвращает True — исключения disconnect не подавляются."""
-    print("\n--- 11. BaseDriver: __aexit__ не подавляет исключения ---")
+    """__aexit__ does not return True - disconnect exceptions are not suppressed."""
+    print("\n--- 11. BaseDriver: __aexit__ does not suppress exceptions ---")
 
-    # В BaseDriver.__aexit__:
+    # In BaseDriver.__aexit__:
     #   async def __aexit__(self, exc_type, exc_val, exc_tb):
     #       await self.disconnect()
     #
-    # НЕТ return True — исключения из disconnect() вылетают из async with.
-    # Если в теле async with было исключение, а disconnect() тоже падает,
-    # исключение disconnect ЗАМЕНЯЕТ исходное.
+    # NO return True - exceptions from disconnect() are thrown from async with.
+    # If there was an exception in the body of async with and disconnect() also crashes,
+    # The disconnect exception REPLACES the original one.
 
-    # Создаём драйвер, у которого disconnect падает
+    # We create a driver whose disconnect fails
     class BadDisconnectDriver(BaseDriver):
         async def connect(self):
             pass
@@ -505,33 +507,33 @@ async def demo_base_aexit_no_suppress():
         async def read(self, field_name, params=None):
             return None
 
-    # НЕПРАВИЛЬНО: ожидать, что async with подавит ошибку disconnect
+    # WRONG: Expect async with to suppress disconnect error
     driver = BadDisconnectDriver()
 
-    # Случай 1: тело без ошибки, disconnect падает
+    # Case 1: body without error, disconnect crashes
     try:
         async with driver:
-            pass  # нормальное завершение
-        assert False, "disconnect() должен был упасть"
+            pass  # normal completion
+        assert False, "disconnect() should have crashed"
     except OSError as e:
-        print(f"  async with (нормальное завершение) → disconnect упал: {e}")
+        print(f"  async with (normal termination) → disconnect failed: {e}")
         assert "Disconnect failed" in str(e)
 
-    # Случай 2: тело с ошибкой, disconnect тоже падает — исходная ошибка ЗАТЕРТА
+    # Case 2: the body has an error, disconnect also crashes - the original error is CLOSED
     driver2 = BadDisconnectDriver()
     try:
         async with driver2:
             raise ValueError("Original error in body")
         assert False
     except OSError as e:
-        # НЕПРАВИЛЬНО: исходная ValueError затёрта OSError от disconnect!
+        # WRONG: the original ValueError is overwritten by the OSError from disconnect!
         print(
-            f"  async with (ValueError в теле) → OSError от disconnect затёр исходную ошибку: {e}"
+            f"  async with (ValueError in the body) → OSError from disconnect erased the original error: {e}"
         )
-        print("  ВНИМАНИЕ: исходное исключение (ValueError) ПОТЕРЯНО!")
+        print("  WARNING: The original exception (ValueError) is LOST!")
         assert "Disconnect failed" in str(e)
 
-    # ПРАВИЛЬНЫЙ ПОДХОД: обернуть disconnect в try/except
+    # CORRECT APPROACH: Wrap disconnect in try/except
     class SafeDriver(BaseDriver):
         async def connect(self):
             pass
@@ -553,25 +555,25 @@ async def demo_base_aexit_no_suppress():
         async with driver3:
             raise ValueError("Original error in body")
     except ValueError as e:
-        print(f"  ПРАВИЛЬНО: SafeDriver — исходная ValueError сохранена: {e}")
+        print(f"  CORRECT: SafeDriver - original ValueError saved: {e}")
         assert "Original error" in str(e)
 
-    print("  OK: __aexit__ no-suppress проверен")
+    print("  OK: __aexit__ no-suppress checked")
 
 
 # ============================================================================
-# 12. Все драйверы: disconnect глотает ошибки
+# 12. All drivers: disconnect swallows errors
 # ============================================================================
 
 
 async def demo_all_drivers_disconnect_swallows():
-    """disconnect() во всех драйверах глотает или логирует ошибки закрытия."""
-    print("\n--- 12. Все драйверы: disconnect глотает ошибки ---")
+    """disconnect() in all drivers swallows or logs closing errors."""
+    print("\n--- 12. All drivers: disconnect swallows errors ---")
 
     # ModbusTCPDriver.disconnect → _close_writer → except Exception: pass
     # TelnetDriver.disconnect → except Exception as e: logger.warning(...)
     # SerialDriver.disconnect → except Exception as e: logger.warning(...)
-    # MockHardwareDriver.disconnect → просто self.connected = False (не падает)
+    # MockHardwareDriver.disconnect → just self.connected = False (doesn't crash)
 
     # Modbus
     modbus = ModbusTCPDriver("127.0.0.1", reconnect_attempts=0)
@@ -580,8 +582,8 @@ async def demo_all_drivers_disconnect_swallows():
     fake_writer.wait_closed = AsyncMock(side_effect=Exception("Boom2"))
     modbus._writer = fake_writer
     modbus._reader = MagicMock()
-    await modbus.disconnect()  # не падает
-    print("  ModbusTCPDriver.disconnect() — глотает через except Exception: pass")
+    await modbus.disconnect()  # doesn't fall
+    print("  ModbusTCPDriver.disconnect() - swallows via except Exception: pass")
 
     # Telnet
     telnet = TelnetDriver("127.0.0.1")
@@ -590,71 +592,71 @@ async def demo_all_drivers_disconnect_swallows():
     fake_writer2.wait_closed = AsyncMock(side_effect=Exception("Boom2"))
     telnet.writer = fake_writer2
     telnet.reader = MagicMock()
-    await telnet.disconnect()  # не падает, логирует warning
-    print("  TelnetDriver.disconnect() — глотает через except + logger.warning")
+    await telnet.disconnect()  # does not crash, logs warning
+    print("  TelnetDriver.disconnect() - swallows via except + logger.warning")
 
     # Mock
     mock = MockHardwareDriver(latency_range=(0, 0.001))
     await mock.connect()
-    await mock.disconnect()  # просто connected = False
+    await mock.disconnect()  # just connected = False
     assert mock.connected is False
-    print("  MockHardwareDriver.disconnect() — просто connected = False")
+    print("  MockHardwareDriver.disconnect() - just connected = False")
 
-    print("  OK: все драйверы глотают disconnect errors")
+    print("  OK: all drivers swallow disconnect errors")
 
 
 # ============================================================================
-# 13. ПРАВИЛЬНЫЙ ПОДХОД: обёртка to_thread с wait_for
+# 13. CORRECT APPROACH: wrapper to_thread with wait_for
 # ============================================================================
 
 
 async def demo_right_way_wait_for_to_thread():
-    """ПРАВИЛЬНО: оборачивать to_thread в wait_for для таймаута."""
-    print("\n--- 13. ПРАВИЛЬНЫЙ ПОДХОД: wait_for вокруг to_thread ---")
+    """CORRECT: wrap to_thread in wait_for for timeout."""
+    print("\n--- 13. CORRECT APPROACH: wait_for around to_thread ---")
 
     import time
 
     def blocking_io(duration: float) -> str:
-        """Симулирует блокирующий I/O (как pyserial)."""
+        """Simulates blocking I/O (like pyserial)."""
         time.sleep(duration)
         return "result"
 
-    # НЕПРАВИЛЬНО: без wait_for — зависает если duration слишком большой
+    # WRONG: without wait_for - freezes if duration is too long
     # result = await asyncio.to_thread(blocking_io, 999)
 
-    # ПРАВИЛЬНО: с wait_for
+    # CORRECT: with wait_for
     try:
         result = await asyncio.wait_for(
             asyncio.to_thread(blocking_io, 5.0),
             timeout=0.1,
         )
-        assert False, "Должен был timeout"
+        assert False, "There should have been a timeout"
     except asyncio.TimeoutError:
         print("  asyncio.wait_for(asyncio.to_thread(...), timeout=0.1) → TimeoutError")
-        print("  Поток продолжает работать в фоне, но задача отменена")
+        print("  The thread continues to run in the background, but the task is canceled")
 
-    # ПРАВИЛЬНО: нормальный случай — завершается вовремя
+    # CORRECT: normal case - completes on time
     result = await asyncio.wait_for(
         asyncio.to_thread(blocking_io, 0.01),
         timeout=1.0,
     )
     assert result == "result"
-    print(f"  Нормальный случай: result={result!r}")
+    print(f"  Normal case: result={result!r}")
 
-    print("  OK: wait_for вокруг to_thread проверен")
+    print("  OK: wait_for around to_thread checked")
 
 
 # ============================================================================
-# 14. ПРАВИЛЬНЫЙ ПОДХОД: обработка ошибок disconnect
+# 14. RIGHT APPROACH: Handling disconnect errors
 # ============================================================================
 
 
 async def demo_right_way_disconnect_handling():
-    """ПРАВИЛЬНО: логировать ошибки disconnect, но не падать."""
-    print("\n--- 14. ПРАВИЛЬНЫЙ ПОДХОД: обработка disconnect errors ---")
+    """CORRECT: Log disconnect errors, but don't crash."""
+    print("\n--- 14. CORRECT APPROACH: handling disconnect errors ---")
 
     class ProductionDriver(BaseDriver):
-        """Драйвер с правильной обработкой disconnect."""
+        """Driver with correct disconnect handling."""
 
         def __init__(self):
             super().__init__()
@@ -664,10 +666,10 @@ async def demo_right_way_disconnect_handling():
             self._connected = True
 
         async def disconnect(self):
-            # ПРАВИЛЬНО: try/except/finally — логируем, но не падаем
+            # CORRECT: try/except/finally - we log, but don’t crash
             try:
                 if self._connected:
-                    # Симулируем ошибку закрытия
+                    # Simulating a closing error
                     raise OSError("Connection reset by peer")
             except Exception as e:
                 self.logger.warning(f"Disconnect error (non-fatal): {e}")
@@ -688,22 +690,22 @@ async def demo_right_way_disconnect_handling():
     driver = ProductionDriver()
     await driver.connect()
 
-    # disconnect не падает, несмотря на внутреннюю ошибку
+    # disconnect does not fail despite internal error
     await driver.disconnect()
     assert driver._connected is False
-    print("  disconnect() залогировал ошибку, но не упал")
-    print("  _connected = False в finally — корректная очистка")
+    print("  disconnect() logged an error but didn't crash")
+    print("  _connected = False in finally - correct cleanup")
 
-    # async with тоже работает
+    # async with works too
     driver2 = ProductionDriver()
     async with driver2:
         result = await driver2.execute("test", {})
         assert result["status"] == "ok"
-    # disconnect не упал → async with завершён корректно
+    # disconnect did not fail → async with completed correctly
     assert driver2._connected is False
-    print("  async with завершён корректно — disconnect не упал")
+    print("  async with completed correctly - disconnect did not fail")
 
-    print("  OK: правильная обработка disconnect проверена")
+    print("  OK: correct disconnect handling has been verified")
 
 
 # ============================================================================
@@ -713,7 +715,7 @@ async def demo_right_way_disconnect_handling():
 
 async def main():
     print("=" * 70)
-    print("19 — Driver Edge Cases (краевые случаи драйверов)")
+    print("19 - Driver Edge Cases")
     print("=" * 70)
 
     await demo_mock_failure_rate()
@@ -732,7 +734,7 @@ async def main():
     await demo_right_way_disconnect_handling()
 
     print("\n" + "=" * 70)
-    print("ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ ✓")
+    print("ALL CHECKS PASSED ✓")
     print("=" * 70)
 
 

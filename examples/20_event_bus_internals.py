@@ -1,31 +1,31 @@
 """
-20 — EventBus и HooksManager: внутренности и подводные камни
-=============================================================
+20 — EventBus and HooksManager: internals and pitfalls
+====================================================================================
 
-Этот файл — НЕ учебник. Это глубокий разбор внутренних механизмов
-EventBus и HooksManager для разработчиков фреймворка.
+This file is NOT a tutorial. This is an in-depth analysis of the internal mechanisms
+EventBus and HooksManager for framework developers.
 
-Демонстрируемые грабли:
-    1. Высший приоритет = выполняется ПЕРВЫМ (не наоборот!)
-    2. Равный приоритет: LIFO — последний зарегистрированный выполняется
-       ПОСЛЕДНИМ в группе равных приоритетов.
-    3. filter_fn с исключением: перехватывается и логируется, подписчик
-       тихо пропускается (silent skip).
-    4. filter_fn с возвращаемым значением None / 0 / False — отфильтрован
-       (truthy-проверка через ``not passes``).
-    5. Синхронные callback-и вызываются напрямую — блокируют event loop
-       если работают медленно.
-    6. Async callback-и ожидаются (await).
-    7. publish() добавляет timestamp если его нет, но 0 или False
-       трактуются как «отсутствует» (``not data.get("timestamp")``).
-    8. unsubscribe использует проверку по идентичности (``is``), а не по
-       равенству (``==``).
-    9. list_subscribers возвращает только callback-и, без filter_fn.
-    10. publish() создаёт НОВЫЙ dict с timestamp — исходный не мутируется.
-    11. HooksManager: тот же порядок приоритетов, но НЕ добавляет timestamp.
-    12. HooksManager: хранит hook напрямую (не в кортеже, как EventBus).
+Rake on display:
+    1. Highest priority = executed FIRST (not vice versa!)
+    2. Equal priority: LIFO - last registered executed
+       LAST in a group of equal priorities.
+    3. filter_fn with exception: intercepted and logged, subscriber
+       silent skip.
+    4. filter_fn with return value None / 0 / False - filtered
+       (truth check via ``not passes``).
+    5. Synchronous callbacks are called directly - they block the event loop
+       if they work slowly.
+    6. Async callbacks are awaited.
+    7. publish() adds a timestamp if there is none, but 0 or False
+       are interpreted as “absent” (``not data.get("timestamp")``).
+    8. unsubscribe uses identity check (``is``) rather than by
+       equality (``==``).
+    9. list_subscribers returns only callbacks, without filter_fn.
+    10. publish() creates a NEW dict with timestamp - the original one is not mutated.
+    11. HooksManager: same priority order, but DOES NOT add a timestamp.
+    12. HooksManager: stores hook directly (not in a tuple like EventBus).
 
-Запуск без MQTT-брокера::
+Running without MQTT broker::
 
     python examples/20_event_bus_internals.py
 """
@@ -43,75 +43,75 @@ from kamio.core.event_bus import EventBus
 from kamio.core.hooks import HooksManager
 from kamio.core.subscription import PriorityRegistry
 
-# Тихое логирование, чтобы вывод примера был чистым
+# Silent logging to keep example output clean
 logging.basicConfig(level=logging.CRITICAL, format="%(message)s")
 
 
 # =====================================================================
-# 1. Приоритет: ВЫСШИЙ = ПЕРВЫЙ (не наоборот)
+# 1. Priority: HIGHEST = FIRST (not vice versa)
 # =====================================================================
 
 
 async def demo_priority_higher_first() -> None:
-    """Высший приоритет выполняется первым — частая путаница."""
+    """Highest priority gets done first - common confusion."""
     bus = EventBus()
     order: List[str] = []
 
-    # НЕПРАВИЛЬНО: если вы думаете, что priority=1 выполнится раньше priority=10
+    # WRONG: if you think priority=1 will execute before priority=10
     bus.subscribe("evt", lambda d: order.append("low"), priority=1)
     bus.subscribe("evt", lambda d: order.append("high"), priority=10)
     bus.subscribe("evt", lambda d: order.append("mid"), priority=5)
 
     await bus.publish("evt", {"v": 1})
 
-    # ПРАВИЛЬНО: высший приоритет = первый
+    # CORRECT: highest priority = first
     assert order == ["high", "mid", "low"], (
-        f"Ожидался порядок [high, mid, low], получен {order}. "
-        f"Высший приоритет выполняется ПЕРВЫМ."
+        f"Expected order [high, mid, low], received {order}. "
+        f"The highest priority is executed FIRST."
     )
-    print("[OK] 1. Высший приоритет = выполняется первым")
+    print("[OK] 1. Highest priority = executed first")
 
 
 # =====================================================================
-# 2. Равный приоритет: LIFO (последний зарегистрированный — последний в группе)
+# 2. Equal priority: LIFO (last registered - last in group)
 # =====================================================================
 
 
 async def demo_equal_priority_lifo() -> None:
-    """При равном приоритете соблюдается LIFO внутри группы."""
+    """If priority is equal, LIFO within the group is observed."""
     bus = EventBus()
     order: List[str] = []
 
-    # Все с priority=0 (по умолчанию)
+    # All with priority=0 (default)
     bus.subscribe("evt", lambda d: order.append("first"))
     bus.subscribe("evt", lambda d: order.append("second"))
     bus.subscribe("evt", lambda d: order.append("third"))
 
     await bus.publish("evt", {})
 
-    # LIFO означает: последний добавленный — последний в группе.
-    # Но это НЕ полный LIFO! Это «вставка после существующих равных».
-    # То есть порядок сохраняется как FIFO для равных приоритетов,
-    # потому что вставка идёт ПОСЛЕ существующих (см. binary search).
+    # LIFO means: last added is last in group.
+    # But this is NOT complete LIFO! This is "insertion after existing equals".
+    # That is, the order is stored as a FIFO for equal priorities,
+    # because the insertion comes AFTER the existing ones (see binary search).
     assert order == ["first", "second", "third"], (
-        f"Ожидался [first, second, third], получен {order}. "
-        f"Равные приоритеты: вставка после существующих = FIFO порядок."
+        f"Expected [first, second, third], received {order}. "
+        f"Equal priorities: insert after existing ones = FIFO order."
     )
-    print("[OK] 2. Равный приоритет: вставка после существующих (FIFO в группе)")
+    print("[OK] 2. Equal priority: insert after existing ones (FIFO in group)")
 
 
 # =====================================================================
-# 3. filter_fn с исключением: тихий пропуск подписчика
+# 3. filter_fn with exception: silent subscriber pass
 # =====================================================================
 
 
 async def demo_filter_fn_exception_silent_skip() -> None:
-    """Исключение в filter_fn перехватывается — подписчик пропускается тихо."""
+    """The exception in filter_fn is caught and the subscriber is silently allowed through."""
     bus = EventBus()
     called: List[str] = []
 
     def bad_filter(data: Dict[str, Any]) -> bool:
-        # Имитируем ошибку: обращение к несуществующему ключу
+        # Simulating an error: accessing a non-existent key
         return data["nonexistent_key"] == 42  # KeyError
 
     def good_filter(data: Dict[str, Any]) -> bool:
@@ -120,30 +120,30 @@ async def demo_filter_fn_exception_silent_skip() -> None:
     bus.subscribe("evt", lambda d: called.append("with_bad_filter"), filter_fn=bad_filter)
     bus.subscribe("evt", lambda d: called.append("with_good_filter"), filter_fn=good_filter)
 
-    # НЕ должно выбросить исключение — ошибка в фильтре перехватывается
+    # Should NOT raise an exception - the error in the filter is caught
     await bus.publish("evt", {"v": 1})
 
-    # Подписчик с плохим фильтром пропущен, второй — вызван
+    # The subscriber with a bad filter is skipped, the second one is called
     assert called == ["with_good_filter"], (
-        f"Ожидалось ['with_good_filter'], получено {called}. "
-        f"Исключение в filter_fn -> подписчик пропускается тихо."
+        f"Expected ['with_good_filter'], received {called}. "
+        f"Exception in filter_fn -> subscriber is silently skipped."
     )
-    print("[OK] 3. filter_fn с исключением -> тихий пропуск подписчика")
+    print("[OK] 3. filter_fn with exception -> silent subscriber pass")
 
 
 # =====================================================================
-# 4. filter_fn: truthy-проверка (None, 0, False = отфильтровано)
+# 4. filter_fn: truthy check (None, 0, False = filtered)
 # =====================================================================
 
 
 async def demo_filter_fn_truthy_check() -> None:
-    """filter_fn проверяется через ``not passes`` — falsy значения отфильтрованы."""
+    """filter_fn is checked using ``not passes`` - false values are filtered."""
     bus = EventBus()
     called: List[str] = []
 
-    # НЕПРАВИЛЬНО: возврат None из filter_fn не означает «пропустить фильтр»
+    # WRONG: returning None from filter_fn does not mean "skip filter"
     def returns_none(data: Dict[str, Any]):
-        pass  # возвращает None неявно
+        pass  # returns None implicitly
 
     def returns_zero(data: Dict[str, Any]) -> int:
         return 0
@@ -161,29 +161,29 @@ async def demo_filter_fn_truthy_check() -> None:
 
     await bus.publish("evt", {})
 
-    # Только returns_true пропускает подписчика
+    # Only returns_true skips the subscriber
     assert called == ["true"], (
-        f"Ожидалось ['true'], получено {called}. "
-        f"None, 0, False — все falsy, отфильтрованы через ``not passes``."
+        f"Expected ['true'], received {called}. "
+        f"None, 0, False - all false, filtered through ``not passes``."
     )
-    print("[OK] 4. filter_fn: None/0/False отфильтрованы (truthy-проверка)")
+    print("[OK] 4. filter_fn: None/0/False filtered (truthy check)")
 
 
 # =====================================================================
-# 5. Синхронный callback блокирует event loop
+# 5. Synchronous callback blocks event loop
 # =====================================================================
 
 
 async def demo_sync_callback_blocks_loop() -> None:
-    """Синхронный callback вызывается напрямую — блокирует event loop."""
+    """A synchronous callback is called directly - it blocks the event loop."""
     bus = EventBus()
-    # perf_counter — высокое разрешение; monotonic на Windows слишком грубый
-    # (15.6 мс) и давал бы одинаковые метки у подряд идущих вызовов.
+    # perf_counter - high resolution; monotonic on Windows is too rough
+    # (15.6 ms) and would give the same labels for consecutive calls.
     clock = time.perf_counter
     timestamps: List[float] = []
 
     def slow_sync(data: Dict[str, Any]) -> None:
-        # Имитация блокирующей операции (time.sleep блокирует loop!)
+        # Simulating a blocking operation (time.sleep blocks the loop!)
         time.sleep(0.05)
         timestamps.append(clock())
 
@@ -197,130 +197,130 @@ async def demo_sync_callback_blocks_loop() -> None:
     await bus.publish("evt", {})
     elapsed = clock() - start
 
-    # sync callback отработал первым (приоритет 10), но заблокировал loop на 50мс
-    # async_after не начнётся пока sync не завершится
+    # sync callback worked first (priority 10), but blocked the loop for 50ms
+    # async_after will not start until sync completes
     assert elapsed >= 0.04, (
-        f"Ожидалось >= 0.04с, прошло {elapsed:.3f}с. " f"Sync callback блокирует event loop."
+        f"Expected >= 0.04s, {elapsed:.3f}s passed. " f"Sync callback blocks the event loop."
     )
-    assert timestamps[0] < timestamps[1], "Sync должен завершиться раньше async"
-    print(f"[OK] 5. Sync callback блокирует loop ({elapsed:.3f}с)")
+    assert timestamps[0] < timestamps[1], "Sync should complete before async"
+    print(f"[OK] 5. Sync callback blocks loop ({elapsed:.3f}s)")
 
 
 # =====================================================================
-# 6. Async callback ожидается (await)
+# 6. Async callback is awaited
 # =====================================================================
 
 
 async def demo_async_callback_awaited() -> None:
-    """Async callback корректно ожидается через await."""
+    """Async callback is correctly awaited."""
     bus = EventBus()
     results: List[str] = []
 
     async def async_cb(data: Dict[str, Any]) -> None:
-        await asyncio.sleep(0.01)  # имитация асинхронной работы
+        await asyncio.sleep(0.01)  # imitation of asynchronous work
         results.append("async_done")
 
     bus.subscribe("evt", async_cb)
     await bus.publish("evt", {})
 
     assert results == ["async_done"], (
-        f"Ожидалось ['async_done'], получено {results}. " f"Async callback должен быть await."
+        f"Expected ['async_done'], received {results}. " f"Async callback must be awaited."
     )
-    print("[OK] 6. Async callback корректно ожидается")
+    print("[OK] 6. Async callback is awaited correctly")
 
 
 # =====================================================================
-# 7. publish() и timestamp: метка времени живёт в конверте ``ts``
+# 7. publish() and timestamp: the timestamp lives in the ``ts`` envelope
 # =====================================================================
 
 
 async def demo_timestamp_falsy_treated_as_missing() -> None:
-    """publish() добавляет ``ts`` в конверт; payload передаётся как есть.
+    """publish() adds ``ts`` to the envelope; payload is transmitted as is.
 
-    Подписчик получает конверт ``{"type", "ts", "data"}``.  Поле
-    ``"timestamp"`` внутри payload — пользовательское: оно не участвует
-    в формировании ``ts`` и проходит к подписчику без изменений.
+    The subscriber receives an envelope ``{"type", "ts", "data"}``.  Field
+    ``"timestamp"`` inside payload is custom: it is not involved
+    in the formation ``ts`` and passes to the subscriber without changes.
     """
     bus = EventBus()
     received: List[Dict[str, Any]] = []
 
     bus.subscribe("evt", lambda env: received.append(env))
 
-    # Случай 1: ts добавляется в конверт всегда
+    # Case 1: ts is always added to the envelope
     await bus.publish("evt", {"v": 1})
     assert isinstance(
         received[0]["ts"], datetime
-    ), f"Ожидался datetime в конверте, получен {type(received[0]['ts'])}"
-    assert received[0]["data"] == {"v": 1}, "payload передаётся без изменений"
+    ), f"Expected datetime in envelope, received {type(received[0]['ts'])}"
+    assert received[0]["data"] == {"v": 1}, "payload is transferred unchanged"
 
-    # Случай 2: timestamp=0 в payload — обычное поле, ts конверта не трогает
+    # Case 2: timestamp=0 in payload is a normal field, ts does not touch the envelope
     received.clear()
     await bus.publish("evt", {"v": 2, "timestamp": 0})
     assert received[0]["data"]["timestamp"] == 0, (
-        f"Пользовательское поле проходит как есть, получено {received[0]['data']}. "
-        f"``ts`` конверта и ``timestamp`` в payload — разные вещи."
+        f"The custom field passes as is, received {received[0]['data']}. "
+        f"Envelope ``ts`` and ``timestamp`` in payload are different things."
     )
     assert isinstance(received[0]["ts"], datetime)
 
-    # Случай 3: timestamp=строка -> тоже сохраняется в data
+    # Case 3: timestamp=string -> also saved in data
     received.clear()
     custom_ts = "2024-01-01T00:00:00Z"
     await bus.publish("evt", {"v": 4, "timestamp": custom_ts})
     assert received[0]["data"]["timestamp"] == custom_ts
     assert isinstance(received[0]["ts"], datetime)
-    print("[OK] 7. метка времени — в конверте ``ts``; payload не изменяется")
+    print("[OK] 7. timestamp - in the ``ts`` envelope; payload does not change")
 
 
 # =====================================================================
-# 8. unsubscribe: проверка по идентичности (is), не по равенству (==)
+# 8. unsubscribe: check by identity (is), not by equality (==)
 # =====================================================================
 
 
 async def demo_unsubscribe_identity_check() -> None:
-    """unsubscribe использует ``is`` для сравнения, а не ``==``."""
+    """unsubscribe uses ``is`` for comparison rather than ``==``."""
     bus = EventBus()
 
     class CallableObj:
-        """Объект, который можно вызывать и у которого __eq__ всегда True."""
+        """An object that can be called and whose __eq__ is always True."""
 
         def __call__(self, data: Dict[str, Any]) -> None:
             pass
 
         def __eq__(self, other) -> bool:
-            return True  # Все экземпляры «равны»
+            return True  # All instances are "equal"
 
     obj_a = CallableObj()
     obj_b = CallableObj()
 
-    # obj_a == obj_b -> True, но obj_a is not obj_b
-    assert obj_a == obj_b, "Предусловие: __eq__ возвращает True"
-    assert obj_a is not obj_b, "Предусловие: разные объекты в памяти"
+    # obj_a == obj_b -> True, but obj_a is not obj_b
+    assert obj_a == obj_b, "Precondition: __eq__ returns True"
+    assert obj_a is not obj_b, "Precondition: different objects in memory"
 
     bus.subscribe("evt", obj_a)
-    # Пытаемся отписать obj_b (равный, но не идентичный)
+    # We are trying to unsubscribe obj_b (equal, but not identical)
     bus.unsubscribe("evt", obj_b)
 
-    # Подписка obj_a НЕ удалена, потому что проверка через ``is``
+    # Subscription obj_a was NOT deleted because it was checked using ``is``
     subs = bus.list_subscribers("evt")
     assert len(subs) == 1, (
-        f"Ожидалась 1 подписка (is-проверка не удалила), получено {len(subs)}. "
-        f"unsubscribe использует ``stored[0] is not ref`` — идентичность, не равенство."
+        f"1 subscription was expected (is-check did not delete), received {len(subs)}. "
+        f"unsubscribe uses ``stored[0] is not ref`` - identity, not equality."
     )
 
-    # ПРАВИЛЬНО: отписываем тот же объект
+    # CORRECT: unsubscribe the same object
     bus.unsubscribe("evt", obj_a)
     subs = bus.list_subscribers("evt")
-    assert len(subs) == 0, f"Ожидалось 0 подписок, получено {len(subs)}"
-    print("[OK] 8. unsubscribe: проверка по ``is``, не по ``==``")
+    assert len(subs) == 0, f"Expected 0 subscriptions, received {len(subs)}"
+    print("[OK] 8. unsubscribe: check by ``is``, not by ``==``")
 
 
 # =====================================================================
-# 9. list_subscribers: возвращает только callback, без filter_fn
+# 9. list_subscribers: returns only callback, without filter_fn
 # =====================================================================
 
 
 async def demo_list_subscribers_no_filter() -> None:
-    """list_subscribers возвращает только callback-и, не filter_fn."""
+    """list_subscribers returns only callbacks, not filter_fn."""
     bus = EventBus()
 
     def my_filter(data: Dict[str, Any]) -> bool:
@@ -333,20 +333,20 @@ async def demo_list_subscribers_no_filter() -> None:
     subs = bus.list_subscribers("evt")
 
     assert subs == [my_callback], (
-        f"Ожидался только [my_callback], получено {subs}. "
-        f"list_subscribers извлекает cb из (cb, filter_fn) кортежа."
+        f"Expected only [my_callback], received {subs}. "
+        f"list_subscribers retrieves cb from (cb, filter_fn) tuple."
     )
-    assert my_filter not in subs, "filter_fn не должен быть в списке"
-    print("[OK] 9. list_subscribers: только callback, без filter_fn")
+    assert my_filter not in subs, "filter_fn should not be in the list"
+    print("[OK] 9. list_subscribers: callback only, without filter_fn")
 
 
 # =====================================================================
-# 10. publish() создаёт НОВЫЙ dict — исходный не мутируется
+# 10. publish() creates a NEW dict - the original one is not mutated
 # =====================================================================
 
 
 async def demo_publish_creates_new_dict() -> None:
-    """publish() копирует payload в конверт — исходный dict не мутируется."""
+    """publish() copies the payload into an envelope - the original dict is not mutated."""
     bus = EventBus()
     received: List[Dict[str, Any]] = []
 
@@ -355,27 +355,29 @@ async def demo_publish_creates_new_dict() -> None:
     original = {"v": 42}
     await bus.publish("evt", original)
 
-    # Подписчик получает конверт {"type", "ts", "data"} — НЕ исходный dict
-    assert received[0] is not original, "Подписчику отдаётся конверт, не сам payload"
-    assert received[0]["data"] is not original, (
-        "data копируется через dict(data) — мутации подписчика не тронут исходник"
-    )
-    # Исходный dict не изменился
-    assert original == {"v": 42}, f"Исходный dict мутирован: {original}"
-    # Метка времени и тип живут в конверте, данные сохранились
+    # The subscriber receives an envelope {"type", "ts", "data"} - NOT the original dict
+    assert (
+        received[0] is not original
+    ), "The subscriber is given an envelope, not the payload itself"
+    assert (
+        received[0]["data"] is not original
+    ), "data is copied via dict(data) - the subscriber mutations do not affect the source"
+    # The original dict has not changed
+    assert original == {"v": 42}, f"The original dict is mutated: {original}"
+    # The timestamp and type live in the envelope, the data is preserved
     assert isinstance(received[0]["ts"], datetime)
     assert received[0]["type"] == "evt"
     assert received[0]["data"]["v"] == 42
-    print("[OK] 10. publish() копирует payload в конверт, исходный не мутируется")
+    print("[OK] 10. publish() copies the payload into an envelope, the original one is not mutated")
 
 
 # =====================================================================
-# 11. HooksManager: тот же порядок приоритетов, но БЕЗ timestamp
+# 11. HooksManager: same priority order, but WITHOUT timestamp
 # =====================================================================
 
 
 async def demo_hooks_no_timestamp() -> None:
-    """HooksManager.trigger не добавляет timestamp (в отличие от EventBus.publish)."""
+    """HooksManager.trigger does not add a timestamp (unlike EventBus.publish)."""
     hooks = HooksManager()
     received_args: List[Any] = []
 
@@ -385,27 +387,27 @@ async def demo_hooks_no_timestamp() -> None:
     hooks.register("on_start", hook_fn, priority=10)
     await hooks.trigger("on_start", "arg1", key="val")
 
-    # trigger передаёт *args и **kwargs напрямую — никакого timestamp
+    # trigger passes *args and **kwargs directly - no timestamp
     assert received_args[0]["args"] == ("arg1",), (
-        f"Ожидалось ('arg1',), получено {received_args[0]['args']}. "
-        f"HooksManager.trigger передаёт args напрямую."
+        f"Expected ('arg1',), received {received_args[0]['args']}. "
+        f"HooksManager.trigger passes args directly."
     )
     assert received_args[0]["kwargs"] == {
         "key": "val"
-    }, f"Ожидалось {{'key': 'val'}}, получено {received_args[0]['kwargs']}"
+    }, f"Expected {{'key': 'val'}}, received {received_args[0]['kwargs']}"
     assert (
         "timestamp" not in received_args[0]["kwargs"]
-    ), "HooksManager НЕ добавляет timestamp (в отличие от EventBus.publish)"
-    print("[OK] 11. HooksManager: НЕ добавляет timestamp")
+    ), "HooksManager does NOT add a timestamp (unlike EventBus.publish)"
+    print("[OK] 11. HooksManager: DOES NOT add timestamp")
 
 
 # =====================================================================
-# 12. HooksManager: хранит hook напрямую (не в кортеже)
+# 12. HooksManager: stores hook directly (not in a tuple)
 # =====================================================================
 
 
 async def demo_hooks_stores_directly() -> None:
-    """HooksManager хранит hook напрямую, EventBus — в кортеже (callback, filter_fn)."""
+    """HooksManager stores the hook directly, EventBus stores it in a tuple (callback, filter_fn)."""
     hooks = HooksManager()
     bus = EventBus()
 
@@ -418,54 +420,55 @@ async def demo_hooks_stores_directly() -> None:
     hooks.register("evt", my_hook)
     bus.subscribe("evt", my_cb)
 
-    # Внутренний реестр: HooksManager хранит callable напрямую
+    # Internal registry: HooksManager stores callable directly
     hooks_items = hooks._registry._items["evt"]
     assert hooks_items[0][1] is my_hook, (
-        f"HooksManager хранит hook напрямую, получено {hooks_items[0][1]!r}. "
-        f"Ожидался сам my_hook, не кортеж."
+        f"HooksManager stores hook directly, received {hooks_items[0][1]!r}. "
+        f"My_hook itself was expected, not a tuple."
     )
 
-    # EventBus хранит кортеж (callback, filter_fn)
+    # EventBus stores a tuple (callback, filter_fn)
     bus_items = bus._registry._items["evt"]
     stored = bus_items[0][1]
     assert isinstance(
         stored, tuple
-    ), f"EventBus хранит кортеж (callback, filter_fn), получено {type(stored)}"
-    assert stored[0] is my_cb, "Первый элемент кортежа — callback"
-    assert stored[1] is None, "Второй элемент — filter_fn (None если не задан)"
-    print("[OK] 12. EventBus: кортеж (cb, filter); HooksManager: напрямую")
+    ), f"EventBus stores tuple (callback, filter_fn), received {type(stored)}"
+    assert stored[0] is my_cb, "The first element of the tuple is callback"
+    assert stored[1] is None, "The second element is filter_fn (None if not specified)"
+    print("[OK] 12. EventBus: tuple (cb, filter); HooksManager: directly")
 
 
 # =====================================================================
-# 13. PriorityRegistry: binary search для O(n) вставки
+# 13. PriorityRegistry: binary search for O(n) insertion
 # =====================================================================
 
 
 async def demo_priority_registry_binary_search() -> None:
-    """PriorityRegistry использует бинарный поиск для вставки."""
+    """PriorityRegistry uses binary search for insertion."""
     reg = PriorityRegistry()
 
-    # Вставляем в случайном порядке приоритетов
+    # Insert in random priority order
     reg.add("k", "c", priority=5)
     reg.add("k", "a", priority=10)
     reg.add("k", "b", priority=7)
     reg.add("k", "d", priority=1)
 
     items = reg.list("k")
-    # Порядок: высший приоритет первым
+    # Order: highest priority first
     assert items == ["a", "b", "c", "d"], (
-        f"Ожидался порядок по убыванию приоритета [a(10), b(7), c(5), d(1)], " f"получен {items}"
+        f"Expected order in descending order of priority [a(10), b(7), c(5), d(1)], "
+        f"received {items}"
     )
-    print("[OK] 13. PriorityRegistry: бинарный поиск -> убывание приоритета")
+    print("[OK] 13. PriorityRegistry: binary search -> decreasing priority")
 
 
 # =====================================================================
-# 14. Ошибки в callback логируются, но не останавливают других подписчиков
+# 14. Errors in callback are logged, but do not stop other subscribers
 # =====================================================================
 
 
 async def demo_callback_error_does_not_stop_others() -> None:
-    """Исключение в callback перехватывается в _dispatch, остальные подписчики работают."""
+    """The exception in callback is caught in _dispatch, the rest of the subscribers are working."""
     bus = EventBus()
     called: List[str] = []
 
@@ -479,29 +482,29 @@ async def demo_callback_error_does_not_stop_others() -> None:
     bus.subscribe("evt", failing_cb, priority=10)
     bus.subscribe("evt", healthy_cb, priority=1)
 
-    # Не должно выбросить
+    # Shouldn't be thrown away
     await bus.publish("evt", {})
 
     assert called == ["failing", "healthy"], (
-        f"Ожидалось ['failing', 'healthy'], получено {called}. "
-        f"Ошибка в одном callback не должна останавливать остальных."
+        f"Expected ['failing', 'healthy'], received {called}. "
+        f"An error in one callback should not stop the others."
     )
-    print("[OK] 14. Ошибка в callback не останавливает других подписчиков")
+    print("[OK] 14. An error in callback does not stop other subscribers")
 
 
 # =====================================================================
-# 15. _dispatch делает snapshot списка (копию) — безопасен при мутации
+# 15. _dispatch makes a snapshot of the list (copy) - safe for mutation
 # =====================================================================
 
 
 async def demo_dispatch_snapshot_safe() -> None:
-    """_dispatch делает snapshot через registry.list() — мутации во время диспетчера безопасны."""
+    """_dispatch takes a snapshot via registry.list() - mutations during dispatch are safe."""
     bus = EventBus()
     called: List[str] = []
 
     def first_cb(data: Dict[str, Any]) -> None:
         called.append("first")
-        # Пытаемся отписать второго во время диспетчеризации
+        # We are trying to unsubscribe the second one during dispatching
         bus.unsubscribe("evt", second_cb)
 
     def second_cb(data: Dict[str, Any]) -> None:
@@ -512,30 +515,31 @@ async def demo_dispatch_snapshot_safe() -> None:
 
     await bus.publish("evt", {})
 
-    # second_cb всё ещё вызван, потому что list() вернул snapshot ДО отписки
+    # second_cb is still called because list() returned snapshot BEFORE unsubscribing
     assert called == ["first", "second"], (
-        f"Ожидалось ['first', 'second'], получено {called}. "
-        f"_dispatch работает со snapshot — отписка во время диспетчеризации "
-        f"не влияет на текущий цикл."
+        f"Expected ['first', 'second'], received {called}. "
+        f"_dispatch works with snapshot - unsubscribe during dispatch "
+        f"does not affect the current cycle."
     )
 
-    # Но при следующей публикации second_cb уже нет
+    # But with the next publication, second_cb is no longer there
     called.clear()
     await bus.publish("evt", {})
     assert called == ["first"], (
-        f"Ожидалось ['first'], получено {called}. " f"После отписки second_cb больше не вызывается."
+        f"Expected ['first'], received {called}. "
+        f"After unsubscribing, second_cb is no longer called."
     )
-    print("[OK] 15. _dispatch: snapshot защищает от мутаций во время цикла")
+    print("[OK] 15. _dispatch: snapshot protects against mutations during the cycle")
 
 
 # =====================================================================
-# Точка входа
+# Entry point
 # =====================================================================
 
 
 async def main() -> None:
     print("=" * 70)
-    print("20 — EventBus и HooksManager: внутренности и подводные камни")
+    print("20 — EventBus and HooksManager: internals and pitfalls")
     print("=" * 70)
     print()
 
@@ -557,7 +561,7 @@ async def main() -> None:
 
     print()
     print("=" * 70)
-    print("Все демонстрации прошли успешно!")
+    print("All demonstrations were successful!")
     print("=" * 70)
 
 

@@ -1,27 +1,27 @@
-"""Глубокий разбор неочевидного поведения CustomNode и CustomNodeManager.
+"""Deep analysis of non-obvious behavior of CustomNode and CustomNodeManager.
 
-Этот файл — НЕ базовый туториал. Он документирует каждый подводный камень
-в системе кастомных MQTT-узлов Kamio, который может привести к утечкам
-подписок, гонкам данных или неожиданному поведению маршрутизации.
+This file is NOT a basic tutorial. He documents every pitfall
+in the system of custom MQTT nodes Kamio, which can lead to leaks
+subscriptions, data races, or unexpected routing behavior.
 
-Подводные камни:
+Pitfalls:
 
-1.  CustomNode.stop(): ОБЯЗАТЕЛЬНО вызывать super().stop() — иначе подписки утекают
-2.  topic_prefix: trailing слэши обрезаются (rstrip("/"))
-3.  _encode_payload: кодирует ТОЛЬКО строки, остальное проходит как есть
-4.  matches(): точное совпадение ИЛИ prefix match (с "/")
-5.  publish(): синхронный (может заблокировать event loop)
-6.  CustomNodeManager._nodes: без блокировки (нет lock)
-7.  CustomNodeManager обращается к app._loop (приватный атрибут)
-8.  unregister_node: fire-and-forget stop задачи
-9.  route_message: итерирует _nodes без блокировки
-10. route_message: handle_message падает → "handled" = False (ошибка через custom_node_error)
+1. CustomNode.stop(): MUST call super().stop() - otherwise subscriptions will leak
+2. topic_prefix: trailing slashes are trimmed (rstrip("/"))
+3. _encode_payload: encodes ONLY strings, the rest goes as is
+4. matches(): exact match OR prefix match (with "/")
+5. publish(): synchronous (can block event loop)
+6. CustomNodeManager._nodes: no lock (no lock)
+7. CustomNodeManager accesses app._loop (private attribute)
+8. unregister_node: fire-and-forget stop tasks
+9. route_message: Iterates _nodes without blocking
+10. route_message: handle_message crashes → "handled" = False (error via custom_node_error)
 11. register duplicate: ValueError
-12. unregister non-existent: warning, тихий return
-13. start_all: продолжает после ошибок
-14. stop_all: обратный порядок, ошибки не останавливают остальные
+12. unregister non-existent: warning, silent return
+13. start_all: continues after errors
+14. stop_all: reverse order, errors do not stop others
 
-Все примеры запускаются БЕЗ MQTT-брокера — используются моки и assertions.
+All examples are run WITHOUT an MQTT broker - mocks and assertions are used.
 """
 
 from __future__ import annotations
@@ -39,12 +39,12 @@ logging.basicConfig(level=logging.DEBUG, format="%(name)s | %(levelname)s | %(me
 
 
 # ---------------------------------------------------------------------------
-# Вспомогательные классы
+# Helper classes
 # ---------------------------------------------------------------------------
 
 
 class _MockMqttClient:
-    """Мок MQTT-клиента для тестирования CustomNode без реального брокера."""
+    """Mock MQTT client for testing CustomNode without a real broker."""
 
     def __init__(self):
         self.subscribed: list[tuple[str, int]] = []
@@ -63,12 +63,12 @@ class _MockMqttClient:
         if self._publish_delay > 0:
             import time
 
-            time.sleep(self._publish_delay)  # НЕВЕРНО: блокирует event loop
+            time.sleep(self._publish_delay)  # WRONG: blocks event loop
         self.published.append((topic, payload, qos, retain))
 
 
 class _MockApp:
-    """Мок KamioApp для CustomNodeManager."""
+    """KamioApp mock for CustomNodeManager."""
 
     def __init__(self):
         self.event_bus = EventBus()
@@ -77,17 +77,17 @@ class _MockApp:
 
     @property
     def loop(self) -> asyncio.AbstractEventLoop | None:
-        """Публичный доступ к event loop — как KamioApp.loop."""
+        """Public access to the event loop - like KamioApp.loop."""
         return self._loop
 
 
 # ---------------------------------------------------------------------------
-# Тестовые CustomNode
+# Test CustomNode
 # ---------------------------------------------------------------------------
 
 
 class _GoodNode(CustomNode):
-    """Корректный узел: вызывает super().stop()."""
+    """Correct node: Calls super().stop()."""
 
     def __init__(self, mqtt_client, prefix="good/node"):
         super().__init__(mqtt_client, prefix)
@@ -98,7 +98,7 @@ class _GoodNode(CustomNode):
         self._is_running = True
 
     async def stop(self) -> None:
-        # ПРАВИЛЬНО: вызываем super().stop()
+        # CORRECT: call super().stop()
         await super().stop()
 
     async def handle_message(self, topic: str, payload: bytes) -> None:
@@ -106,7 +106,7 @@ class _GoodNode(CustomNode):
 
 
 class _BadNode(CustomNode):
-    """НЕкорректный узел: НЕ вызывает super().stop() — подписки утекают."""
+    """INCORRECT node: DOES NOT call super().stop() - subscriptions leak."""
 
     def __init__(self, mqtt_client, prefix="bad/node"):
         super().__init__(mqtt_client, prefix)
@@ -118,8 +118,8 @@ class _BadNode(CustomNode):
         self._is_running = True
 
     async def stop(self) -> None:
-        # НЕВЕРНО: НЕ вызываем super().stop()
-        # Подписки не будут удалены!
+        # WRONG: DO NOT call super().stop()
+        # Subscriptions will not be deleted!
         self.stop_called = True
         self._is_running = False
 
@@ -128,7 +128,7 @@ class _BadNode(CustomNode):
 
 
 class _CrashingNode(CustomNode):
-    """Узел, handle_message которого падает."""
+    """The node whose handle_message is failing."""
 
     def __init__(self, mqtt_client, prefix="crash/node"):
         super().__init__(mqtt_client, prefix)
@@ -144,7 +144,7 @@ class _CrashingNode(CustomNode):
 
 
 class _FailingStartNode(CustomNode):
-    """Узел, start() которого падает."""
+    """The node whose start() fails."""
 
     def __init__(self, mqtt_client, prefix="failstart/node"):
         super().__init__(mqtt_client, prefix)
@@ -160,7 +160,7 @@ class _FailingStartNode(CustomNode):
 
 
 class _FailingStopNode(CustomNode):
-    """Узел, stop() которого падает."""
+    """The node whose stop() fails."""
 
     def __init__(self, mqtt_client, prefix="failstop/node"):
         super().__init__(mqtt_client, prefix)
@@ -176,112 +176,112 @@ class _FailingStopNode(CustomNode):
 
 
 # ---------------------------------------------------------------------------
-# Тесты
+# Tests
 # ---------------------------------------------------------------------------
 
 
 class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
-    """Все подводные камни CustomNode и CustomNodeManager."""
+    """All the pitfalls of CustomNode and CustomNodeManager."""
 
     # ======================================================================
     # 1. CustomNode.stop(): MUST call super().stop() or subscriptions leak
     # ======================================================================
     async def test_01_stop_must_call_super_or_subscriptions_leak(self):
-        """stop() ОБЯЗАТЕЛЬНО должен вызывать super().stop() — иначе подписки утекают.
+        """stop() MUST call super().stop() - otherwise subscriptions will leak.
 
-        CustomNode.stop() по умолчанию отписывается от всех тем в _subscriptions.
-        Если подкласс переопределяет stop() и НЕ вызывает super().stop(),
-        unsubscribe НЕ вызывается, _subscriptions НЕ очищается.
+        CustomNode.stop() unsubscribes all topics in _subscriptions by default.
+        If a subclass overrides stop() and does NOT call super().stop(),
+        unsubscribe is NOT called, _subscriptions is NOT cleared.
 
-        НЕВЕРНО: переопределять stop() без super().stop().
-        ПРАВИЛЬНО: всегда вызывать `await super().stop()` в переопределённом stop().
+        WRONG: Override stop() without super().stop().
+        CORRECT: Always call `await super().stop()` in the overridden stop().
         """
         mqtt = _MockMqttClient()
 
-        # Хороший узел — вызывает super().stop()
+        # Good node - calls super().stop()
         good = _GoodNode(mqtt, "good/node")
         await good.start()
         self.assertEqual(len(mqtt.subscribed), 1)
         await good.stop()
-        # super().stop() отписался
-        self.assertEqual(len(mqtt.unsubscribed), 1, "Good node должен отписаться")
-        self.assertEqual(len(good._subscriptions), 0, "Подписки должны быть очищены")
+        # super().stop() unsubscribed
+        self.assertEqual(len(mqtt.unsubscribed), 1, "Good node should unsubscribe")
+        self.assertEqual(len(good._subscriptions), 0, "Subscriptions must be cleared")
         self.assertFalse(good._is_running)
 
-        # Плохой узел — НЕ вызывает super().stop()
+        # Bad node - DOES NOT call super().stop()
         bad = _BadNode(mqtt, "bad/node")
         await bad.start()
-        self.assertEqual(len(mqtt.subscribed), 2)  # вторая подписка
+        self.assertEqual(len(mqtt.subscribed), 2)  # second subscription
         unsub_count_before = len(mqtt.unsubscribed)
         await bad.stop()
-        # unsubscribe НЕ вызван — подписка утекла!
+        # unsubscribe is NOT called - the subscription has leaked!
         self.assertEqual(
             len(mqtt.unsubscribed),
             unsub_count_before,
-            "Bad node НЕ должен отписаться (super не вызван)",
+            "Bad node should NOT unsubscribe (super not called)",
         )
         self.assertEqual(
-            len(bad._subscriptions), 1, "Подписки НЕ должны быть очищены (super не вызван)"
+            len(bad._subscriptions), 1, "Subscriptions should NOT be purged (super not called)"
         )
 
     # ======================================================================
     # 2. topic_prefix stripped of trailing slashes
     # ======================================================================
     async def test_02_topic_prefix_strips_trailing_slashes(self):
-        """topic_prefix обрезает trailing слэши через rstrip("/").
+        """topic_prefix trims trailing slashes via rstrip("/").
 
-        CustomNode.__init__ делает self.topic_prefix = topic_prefix.rstrip("/").
-        Это означает, что "my/topic/" → "my/topic", "my///" → "my".
-        Но leading слэши НЕ обрезаются.
+        CustomNode.__init__ does self.topic_prefix = topic_prefix.rstrip("/").
+        This means "my/topic/" → "my/topic", "my///" → "my".
+        But leading slashes are NOT trimmed.
 
-        НЕВЕРНО: передавать prefix с trailing слэшами и рассчитывать на них.
-        ПРАВИЛЬНО: знать, что trailing слэши всегда обрезаются.
+        WRONG: pass prefix with trailing slashes and rely on them.
+        CORRECT: know that trailing slashes are always trimmed.
         """
         mqtt = _MockMqttClient()
 
         node1 = _GoodNode(mqtt, "my/topic/")
-        self.assertEqual(node1.topic_prefix, "my/topic", "Trailing / обрезан")
+        self.assertEqual(node1.topic_prefix, "my/topic", "Trailing / trimmed")
 
         node2 = _GoodNode(mqtt, "my/topic///")
-        self.assertEqual(node2.topic_prefix, "my/topic", "Все trailing / обрезаны")
+        self.assertEqual(node2.topic_prefix, "my/topic", "All trailing / trimmed")
 
         node3 = _GoodNode(mqtt, "/leading/slash")
-        self.assertEqual(node3.topic_prefix, "/leading/slash", "Leading / сохранён")
+        self.assertEqual(node3.topic_prefix, "/leading/slash", "Leading / saved")
 
         node4 = _GoodNode(mqtt, "no-slash")
-        self.assertEqual(node4.topic_prefix, "no-slash", "Без изменений")
+        self.assertEqual(node4.topic_prefix, "no-slash", "No changes")
 
-        # Пустой prefix после rstrip — крайний случай
+        # Empty prefix after rstrip - extreme case
         node5 = _GoodNode(mqtt, "///")
-        self.assertEqual(node5.topic_prefix, "", "Только слэши → пустая строка")
+        self.assertEqual(node5.topic_prefix, "", "Slashes only → empty string")
 
     # ======================================================================
     # 3. _encode_payload: only encodes strings
     # ======================================================================
     async def test_03_encode_payload_only_encodes_strings(self):
-        """_encode_payload кодирует ТОЛЬКО строки в bytes, остальное проходит как есть.
+        """_encode_payload encodes ONLY strings into bytes, the rest goes as is.
 
-        CustomNode._encode_payload: payload.encode() если isinstance(payload, str),
-        иначе возвращает payload без изменений. Это означает:
-        - int, float, dict, list, bytes, None — проходят как есть
+        CustomNode._encode_payload: payload.encode() if isinstance(payload, str),
+        otherwise it returns payload unchanged. This means:
+        - int, float, dict, list, bytes, None - pass as is
         - str → bytes
 
-        НЕВЕРНО: передавать dict как payload и рассчитывать на JSON-сериализацию.
-        ПРАВИЛЬНО: вручную сериализовать dict/list в JSON-строку перед publish.
+        WRONG: Pass dict as payload and rely on JSON serialization.
+        CORRECT: Manually serialize dict/list to a JSON string before publishing.
         """
         # str → bytes
         self.assertEqual(CustomNode._encode_payload("hello"), b"hello")
 
-        # int → int (не кодируется!)
+        # int -> int (not encoded!)
         self.assertEqual(CustomNode._encode_payload(42), 42)
 
         # float → float
         self.assertEqual(CustomNode._encode_payload(3.14), 3.14)
 
-        # dict → dict (НЕ сериализуется в JSON!)
+        # dict -> dict (NOT serialized to JSON!)
         payload_dict = {"key": "value"}
         result = CustomNode._encode_payload(payload_dict)
-        self.assertIs(result, payload_dict, "dict должен пройти как есть")
+        self.assertIs(result, payload_dict, "dict should pass as is")
 
         # bytes → bytes
         self.assertEqual(CustomNode._encode_payload(b"raw"), b"raw")
@@ -289,128 +289,128 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
         # None → None
         self.assertIsNone(CustomNode._encode_payload(None))
 
-        # bool → bool (bool не str)
+        # bool → bool (bool not str)
         self.assertIs(CustomNode._encode_payload(True), True)
 
     # ======================================================================
     # 4. matches(): exact OR prefix match
     # ======================================================================
     async def test_04_matches_exact_or_prefix(self):
-        """matches(): точное совпадение ИЛИ prefix match (с "/").
+        """matches(): exact match OR prefix match (with "/").
 
-        CustomNode.matches(topic) возвращает True если:
-        - topic == topic_prefix (точное совпадение), ИЛИ
-        - topic.startswith(topic_prefix + "/") (prefix с слэшём)
+        CustomNode.matches(topic) returns True if:
+        - topic == topic_prefix (exact match), OR
+        - topic.startswith(topic_prefix + "/") (prefix with slash)
 
-        Это означает, что "myprefix" совпадает с "myprefix" и "myprefix/sub",
-        но НЕ совпадает с "myprefixother" (нет слэша после prefix).
+        This means that "myprefix" is the same as "myprefix" and "myprefix/sub"
+        but does NOT match "myprefixother" (no slash after prefix).
 
-        НЕВЕРНО: рассчитывать, что "myprefix" совпадает с "myprefixother".
-        ПРАВИЛЬНО: matches требует либо точное совпадение, либо "/" после prefix.
+        WRONG: assume that "myprefix" is the same as "myprefixother".
+        CORRECT: matches requires either an exact match or a "/" after the prefix.
         """
         mqtt = _MockMqttClient()
         node = _GoodNode(mqtt, "home/living")
 
-        # Точное совпадение
-        self.assertTrue(node.matches("home/living"), "Точное совпадение")
+        # Exact match
+        self.assertTrue(node.matches("home/living"), "Exact match")
 
-        # Prefix с слэшём
-        self.assertTrue(node.matches("home/living/light"), "Prefix match с /")
-        self.assertTrue(node.matches("home/living/cmd/#"), "Prefix match с / и wildcard")
+        # Prefix with slash
+        self.assertTrue(node.matches("home/living/light"), "Prefix match with /")
+        self.assertTrue(node.matches("home/living/cmd/#"), "Prefix match with / and wildcard")
 
-        # НЕ совпадает: похожий prefix без слэша
-        self.assertFalse(node.matches("home/livingroom"), "Не должно совпадать без /")
+        # NOT MATCH: similar prefix without slash
+        self.assertFalse(node.matches("home/livingroom"), "Should not match without /")
 
-        # НЕ совпадает: совершенно другой topic
-        self.assertFalse(node.matches("home/kitchen"), "Другой topic")
+        # NOT the same: completely different topic
+        self.assertFalse(node.matches("home/kitchen"), "Other topic")
 
-        # Крайний случай: пустой prefix — catch-all, совпадает со всем
+        # Extreme case: empty prefix - catch-all, matches everything
         node_empty = _GoodNode(mqtt, "///")  # rstrip → ""
-        self.assertTrue(node_empty.matches("anything"), "Пустой prefix совпадает со всем")
-        self.assertTrue(node_empty.matches(""), "Пустой prefix совпадает с пустым topic")
-        self.assertTrue(node_empty.matches("/sub"), "Пустой prefix + /sub")
+        self.assertTrue(node_empty.matches("anything"), "Empty prefix matches everything")
+        self.assertTrue(node_empty.matches(""), "An empty prefix matches an empty topic")
+        self.assertTrue(node_empty.matches("/sub"), "Empty prefix + /sub")
 
     # ======================================================================
     # 5. publish() synchronous (could block)
     # ======================================================================
     async def test_05_publish_synchronous_could_block(self):
-        """publish() синхронный — может заблокировать event loop.
+        """publish() synchronous - can block event loop.
 
-        CustomNode.publish() вызывает mqtt_client.publish() напрямую,
-        синхронно. Если MQTT-клиент блокирует (например, network I/O),
-        event loop зависнет.
+        CustomNode.publish() calls mqtt_client.publish() directly,
+        synchronously. If the MQTT client is blocking (for example, network I/O),
+        the event loop will hang.
 
-        publish_async() использует asyncio.to_thread() — НЕ блокирует.
+        publish_async() uses asyncio.to_thread() - does NOT block.
 
-        НЕВЕРНО: использовать publish() в async-коде с медленным MQTT-клиентом.
-        ПРАВИЛЬНО: использовать publish_async() для неблокирующей публикации.
+        WRONG: Use publish() in async code with a slow MQTT client.
+        CORRECT: Use publish_async() for non-blocking publishing.
         """
         mqtt = _MockMqttClient()
         node = _GoodNode(mqtt, "test/node")
         await node.start()
 
-        # publish() — синхронный вызов
+        # publish() - synchronous call
         node.publish("status", "online")
         self.assertEqual(len(mqtt.published), 1)
         topic, payload, qos, retain = mqtt.published[0]
         self.assertEqual(topic, "test/node/status")
         self.assertEqual(payload, b"online")  # str → bytes
 
-        # publish_async() — асинхронный (через to_thread)
+        # publish_async() - asynchronous (via to_thread)
         await node.publish_async("status", "offline")
         self.assertEqual(len(mqtt.published), 2)
         topic, payload, qos, retain = mqtt.published[1]
         self.assertEqual(payload, b"offline")
 
-        # publish с int payload — НЕ кодируется (только str)
+        # publish with int payload - NOT encoded (str only)
         node.publish("count", 42)
         topic, payload, qos, retain = mqtt.published[2]
-        self.assertEqual(payload, 42, "int не кодируется в bytes")
+        self.assertEqual(payload, 42, "int is not encoded to bytes")
 
     # ======================================================================
     # 6. CustomNodeManager._nodes: no lock
     # ======================================================================
     async def test_06_nodes_dict_no_lock(self):
-        """CustomNodeManager._nodes — обычный dict без блокировки.
+        """CustomNodeManager._nodes is a regular dict without blocking.
 
-        _nodes: Dict[str, CustomNode] — НЕ защищён lock. Регистрация и
-        удаление могут вызываться из разных задач, что теоретически может
-        привести к гонке. На практике register/unregister обычно
-        вызываются из основного потока, но route_message итерирует _nodes
-        без копии.
+        _nodes: Dict[str, CustomNode] - NOT protected by lock. Registration and
+        deletion can be called from different tasks, which theoretically can
+        lead to a race. In practice, register/unregister is usually
+        are called from the main thread, but route_message iterates through _nodes
+        without a copy.
 
-        НЕВЕРНО: модифицировать _nodes из нескольких задач одновременно.
-        ПРАВИЛЬНО: регистрировать/удалять узлы в основной задаче (main task).
+        WRONG: Modify _nodes from multiple tasks at the same time.
+        CORRECT: register/delete nodes in the main task.
         """
         app = _MockApp()
         app._loop = asyncio.get_running_loop()
         manager = CustomNodeManager(app)
 
-        # _nodes — обычный dict, без lock
+        # _nodes - regular dict, without lock
         self.assertIsInstance(manager._nodes, dict)
-        self.assertFalse(hasattr(manager, "_nodes_lock"), "Нет lock для _nodes")
+        self.assertFalse(hasattr(manager, "_nodes_lock"), "No lock for _nodes")
 
-        # Регистрируем узел
+        # Registering a node
         mqtt = _MockMqttClient()
         node = _GoodNode(mqtt, "test/node")
         manager.register_node("test", node)
         self.assertIn("test", manager._nodes)
 
-        # Можно напрямую читать _nodes (нет защиты)
+        # Can read _nodes directly (no protection)
         self.assertIs(manager._nodes["test"], node)
 
     # ======================================================================
     # 7. CustomNodeManager accesses app._loop (private)
     # ======================================================================
     async def test_07_manager_accesses_app_private_loop(self):
-        """CustomNodeManager обращается к app.loop (публичный атрибут).
+        """The CustomNodeManager accesses app.loop (public attribute).
 
-        register_node/unregister_node делают: loop = self._app.loop.
-        Если у app нет loop (None), используется fallback на синхронную
-        очистку подписок.
+        register_node/unregister_node do: loop = self._app.loop.
+        If the app does not have a loop (None), fallback to synchronous is used
+        cleanup subscriptions.
 
-        НЕВЕРНО: рассчитывать, что loop всегда доступен.
-        ПРАВИЛЬНО: знать, что без loop unregister_node делает sync cleanup.
+        WRONG: assume that loop is always available.
+        CORRECT: know that without loop unregister_node does sync cleanup.
         """
         app = _MockApp()
         manager = CustomNodeManager(app)
@@ -421,16 +421,16 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
         await node.start()
         node._is_running = True
 
-        # С _loop: stop() планируется как задача
+        # With _loop: stop() scheduled as a task
         app._loop = asyncio.get_running_loop()
         manager.unregister_node("test")
         self.assertNotIn("test", manager._nodes)
-        # stop задача создана (fire-and-forget)
-        self.assertGreaterEqual(len(manager._stop_tasks), 0)  # может уже выполниться
+        # stop task created (fire-and-forget)
+        self.assertGreaterEqual(len(manager._stop_tasks), 0)  # may already be executed
 
-        # Без _loop: синхронная очистка
+        # Without _loop: synchronous cleanup
         app2 = _MockApp()
-        app2._loop = None  # явно нет loop
+        app2._loop = None  # obviously no loop
         manager2 = CustomNodeManager(app2)
 
         mqtt2 = _MockMqttClient()
@@ -441,22 +441,22 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
 
         unsub_before = len(mqtt2.unsubscribed)
         manager2.unregister_node("test2")
-        # Синхронная очистка: unsubscribe вызван напрямую
-        self.assertGreater(len(mqtt2.unsubscribed), unsub_before, "Sync cleanup должен отписать")
-        self.assertFalse(node2._is_running, "Флаг _is_running сброшен")
+        # Synchronous cleanup: unsubscribe called directly
+        self.assertGreater(len(mqtt2.unsubscribed), unsub_before, "Sync cleanup should unsubscribe")
+        self.assertFalse(node2._is_running, "The _is_running flag is cleared")
 
     # ======================================================================
     # 8. unregister_node: fire-and-forget stop tasks
     # ======================================================================
     async def test_08_unregister_node_fire_and_forget_stop(self):
-        """unregister_node: stop задачи fire-and-forget (отслеживаются, но не ожидаются).
+        """unregister_node: stop fire-and-forget tasks (monitored but not awaited).
 
-        unregister_node создаёт задачу через loop.create_task(node.stop())
-        и добавляет её в _stop_tasks. Задача отслеживается (чтобы не быть
-        GC'd), но НЕ ожидается. Вызывающий не знает, когда stop() завершится.
+        unregister_node creates a task via loop.create_task(node.stop())
+        and adds it to _stop_tasks. The task is tracked (so as not to be
+        GC'd), but is NOT awaited. The caller does not know when stop() will complete.
 
-        НЕВЕРНО: рассчитывать, что после unregister_node stop() уже выполнен.
-        ПРАВИЛЬНО: если нужна гарантия остановки, вызывать node.stop() вручную.
+        WRONG: assume that after unregister_node stop() has already been executed.
+        CORRECT: If you need a stopping guarantee, call node.stop() manually.
         """
         app = _MockApp()
         app._loop = asyncio.get_running_loop()
@@ -468,30 +468,30 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
         await node.start()
 
         manager.unregister_node("test")
-        # Узел удалён из _nodes
+        # Node removed from _nodes
         self.assertNotIn("test", manager._nodes)
 
-        # Stop задача может быть ещё в полёте
-        # Даём ей выполниться
+        # Stop task may still be in flight
+        # Let's let it happen
         await asyncio.sleep(0.05)
 
-        # Теперь stop() выполнен
-        self.assertEqual(len(mqtt.unsubscribed), 1, "Stop задача должна отписать")
+        # Now stop() is done
+        self.assertEqual(len(mqtt.unsubscribed), 1, "Stop task must unsubscribe")
 
     # ======================================================================
     # 9. route_message: iterates without lock
     # ======================================================================
     async def test_09_route_message_iterates_without_lock(self):
-        """route_message итерирует _nodes без блокировки.
+        """route_message iterates over _nodes without blocking.
 
-        route_message делает `for name, node in self._nodes.items()`.
-        Если во время итерации другой код модифицирует _nodes,
-        может возникнуть RuntimeError (dict changed size during iteration).
-        На практике route_message вызывается из MQTT callback, а
-        register/unregister — из основного кода.
+        route_message does `for name, node in self._nodes.items()`.
+        If other code modifies _nodes during iteration,
+        RuntimeError (dict changed size during iteration) may occur.
+        In practice, route_message is called from an MQTT callback, and
+        register/unregister - from the main code.
 
-        НЕВЕРНО: модифицировать _nodes во время route_message.
-        ПРАВИЛЬНО: не регистрировать/удалять узлы во время обработки сообщений.
+        WRONG: Modify _nodes during route_message.
+        CORRECT: Don't register/delete nodes while processing messages.
         """
         app = _MockApp()
         app._loop = asyncio.get_running_loop()
@@ -502,29 +502,29 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
         manager.register_node("test", node)
         await node.start()
 
-        # route_message находит совпадающий узел
+        # route_message finds a matching node
         handled = await manager.route_message("test/node/cmd/on", b"payload")
-        self.assertTrue(handled, "Должен быть handled=True")
+        self.assertTrue(handled, "Must be handled=True")
         self.assertEqual(len(node.messages), 1)
 
-        # route_message с несовпадающим topic
+        # route_message with mismatched topic
         handled2 = await manager.route_message("other/topic", b"payload")
-        self.assertFalse(handled2, "Должен быть handled=False для несовпадающего topic")
+        self.assertFalse(handled2, "Should be handled=False for non-matching topic")
 
     # ======================================================================
     # 10. route_message: handle_message raises → handled=False
     # ======================================================================
     async def test_10_route_message_handle_raises_still_handled(self):
-        """route_message: handle_message падает → handled=False.
+        """route_message: handle_message crashes → handled=False.
 
-        В route_message, handled = True устанавливается ТОЛЬКО после
-        успешного await handle_message (внутри try).  Если handle_message
-        падает, ошибка логируется, событие custom_node_error публикуется,
-        и handled остаётся False.
+        In route_message, handled = True is set ONLY after
+        successful await handle_message (inside try).  If handle_message
+        crashes, the error is logged, the custom_node_error event is published,
+        and handled remains False.
 
-        НЕВЕРНО: рассчитывать, что handled=True при ошибке handle_message.
-        ПРАВИЛЬНО: handled=False означает «ни один узел успешно не обработал» —
-        различайте «нет совпадения» и «упало» по событию custom_node_error.
+        WRONG: assume handled=True on handle_message error.
+        CORRECT: handled=False means “no node handled successfully” -
+        distinguish between “no match” and “fallen” by the custom_node_error event.
         """
         app = _MockApp()
         app._loop = asyncio.get_running_loop()
@@ -538,15 +538,15 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
         manager.register_node("crash", node)
         await node.start()
 
-        # handle_message падает → handled = False (успешной обработки не было)
+        # handle_message crashes → handled = False (there was no successful handling)
         handled = await manager.route_message("crash/node/sub", b"payload")
         self.assertFalse(
-            handled, "handled=False когда handle_message упал — успешной обработки не было"
+            handled, "handled=False when handle_message fell - there was no successful processing"
         )
 
-        # Событие custom_node_error опубликовано — им и отличаем падение
-        # от «нет совпадения».
-        self.assertEqual(len(errors), 1, "custom_node_error должен быть опубликован")
+        # The custom_node_error event is published - this is what distinguishes the crash
+        # from "no match".
+        self.assertEqual(len(errors), 1, "custom_node_error must be published")
         self.assertEqual(errors[0]["data"]["node_name"], "crash")
         self.assertEqual(errors[0]["data"]["phase"], "handle_message")
 
@@ -554,14 +554,14 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
     # 11. register duplicate: ValueError
     # ======================================================================
     async def test_11_register_duplicate_raises_value_error(self):
-        """Регистрация дубликата: ValueError.
+        """Registering a duplicate: ValueError.
 
-        register_node проверяет `if name in self._nodes` и выбрасывает
-        ValueError. Это единственный случай в CustomNodeManager, который
-        пробрасывает исключение вместо тихого возврата.
+        register_node checks `if name in self._nodes` and throws
+        ValueError. This is the only case in CustomNodeManager that
+        throws an exception instead of silently returning.
 
-        НЕВЕРНО: регистрировать узел с тем же именем без проверки.
-        ПРАВИЛЬНО: проверять list_nodes() или использовать try/except.
+        WRONG: Register a node with the same name without checking.
+        CORRECT: check list_nodes() or use try/except.
         """
         app = _MockApp()
         manager = CustomNodeManager(app)
@@ -571,47 +571,47 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
         manager.register_node("test", node1)
 
         node2 = _GoodNode(mqtt, "test2/node")
-        with self.assertRaises(ValueError, msg="Дубликат имени должен дать ValueError"):
+        with self.assertRaises(ValueError, msg="Duplicate name should give ValueError"):
             manager.register_node("test", node2)
 
-        # Оригинальный узел не заменён
+        # The original unit has not been replaced
         self.assertIs(manager.get_node("test"), node1)
 
     # ======================================================================
     # 12. unregister non-existent: warning, silent return
     # ======================================================================
     async def test_12_unregister_non_existent_warning_silent_return(self):
-        """Удаление несуществующего узла: warning, тихий return.
+        """Removing a non-existent node: warning, silent return.
 
-        unregister_node проверяет `if name not in self._nodes`, логирует
-        WARNING и делает return. Никакого исключения.
+        unregister_node checks `if name not in self._nodes`, logs
+        WARNING and does return. No exception.
 
-        НЕВЕРНО: рассчитывать на исключение при удалении несуществующего узла.
-        ПРАВИЛЬНО: unregister_node безопасен для несуществующих имён.
+        WRONG: count on an exception when deleting a non-existent node.
+        CORRECT: unregister_node is safe for non-existent names.
         """
         app = _MockApp()
         manager = CustomNodeManager(app)
 
-        # Удаление несуществующего узла — НЕ выбрасывает
+        # Removing a non-existent node - does NOT throw away
         manager.unregister_node("nonexistent")
-        # Просто warning в логах и return
+        # Just a warning in the logs and return
 
-        # _nodes не изменился
+        # _nodes has not changed
         self.assertEqual(len(manager.list_nodes()), 0)
 
     # ======================================================================
     # 13. start_all: continues after errors
     # ======================================================================
     async def test_13_start_all_continues_after_errors(self):
-        """start_all: продолжает после ошибок в отдельных узлах.
+        """start_all: continues after errors in individual nodes.
 
-        start_all итерирует _nodes и вызывает node.start() в try/except.
-        Если start() падает, ошибка логируется, публикуется событие
-        custom_node_error, и цикл продолжается со следующим узлом.
-        Узел с ошибкой НЕ получает _is_running = True.
+        start_all iterates over _nodes and calls node.start() in try/except.
+        If start() fails, the error is logged and an event is published
+        custom_node_error and the loop continues with the next node.
+        The node with the error does NOT receive _is_running = True.
 
-        НЕВЕРНО: рассчитывать, что ошибка в одном узле остановит start_all.
-        ПРАВИЛЬНО: проверять _is_running каждого узла после start_all.
+        WRONG: Expect an error in one node to stop start_all.
+        CORRECT: Check _is_running of each node after start_all.
         """
         app = _MockApp()
         app._loop = asyncio.get_running_loop()
@@ -631,12 +631,12 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
 
         await manager.start_all()
 
-        # bad_node упал, но good и good2 запустились
-        self.assertTrue(good_node._is_running, "good_node должен быть запущен")
-        self.assertFalse(bad_node._is_running, "bad_node НЕ должен быть запущен")
-        self.assertTrue(good_node2._is_running, "good_node2 должен быть запущен")
+        # bad_node crashed, but good and good2 started
+        self.assertTrue(good_node._is_running, "good_node must be running")
+        self.assertFalse(bad_node._is_running, "bad_node must NOT be running")
+        self.assertTrue(good_node2._is_running, "good_node2 must be running")
 
-        # Событие об ошибке опубликовано
+        # Error event posted
         error_names = [e["data"]["node_name"] for e in errors if e["data"]["phase"] == "start"]
         self.assertIn("bad", error_names)
 
@@ -644,14 +644,14 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
     # 14. stop_all: reverse order, errors don't stop others
     # ======================================================================
     async def test_14_stop_all_reverse_order_errors_dont_stop(self):
-        """stop_all: обратный порядок, ошибки не останавливают остальные.
+        """stop_all: reverse order, errors do not stop the others.
 
-        stop_all итерирует _nodes в обратном порядке (reversed(list(...))).
-        Если stop() узла падает, ошибка логируется, но цикл продолжается.
-        Узлы с ошибкой НЕ получают _is_running = False (ошибка до этой строки).
+        stop_all iterates through _nodes in reverse order (reversed(list(...))).
+        If the node's stop() fails, the error is logged, but the loop continues.
+        Nodes with an error do NOT receive _is_running = False (error before this line).
 
-        НЕВЕРНО: рассчитывать, что ошибка в stop() одного узла остановит stop_all.
-        ПРАВИЛЬНО: stop_all гарантированно пытается остановить все узлы.
+        WRONG: Expect an error in one node's stop() to stop stop_all.
+        CORRECT: stop_all is guaranteed to try to stop all nodes.
         """
         app = _MockApp()
         app._loop = asyncio.get_running_loop()
@@ -659,7 +659,7 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
 
         mqtt = _MockMqttClient()
 
-        # Регистрируем в порядке: first, failing, last
+        # Register in order: first, failing, last
         first = _GoodNode(mqtt, "first/node")
         failing = _FailingStopNode(mqtt, "failing/node")
         last = _GoodNode(mqtt, "last/node")
@@ -668,27 +668,25 @@ class TestCustomNodeGotchas(unittest.IsolatedAsyncioTestCase):
         manager.register_node("failing", failing)
         manager.register_node("last", last)
 
-        # Запускаем все
+        # Start everything
         first._is_running = True
         failing._is_running = True
         last._is_running = True
 
-        # stop_all в обратном порядке: last → failing → first
+        # stop_all in reverse order: last → failing → first
         await manager.stop_all()
 
-        # last остановлен (первый в обратном порядке)
-        self.assertFalse(last._is_running, "last должен быть остановлен")
+        # last stopped (first in reverse order)
+        self.assertFalse(last._is_running, "last must be stopped")
 
-        # failing упал при stop() — _is_running НЕ сброшен (ошибка до строки)
-        # Но это не мешает first остановиться
+        # failing failed at stop() - _is_running is NOT reset (error before line)
+        # But that doesn't stop you from stopping first
         self.assertTrue(
-            failing._is_running, "failing _is_running не сброшен т.к. stop() упал до этой строки"
+            failing._is_running, "failing _is_running is not reset because stop() fell to this line"
         )
 
-        # first остановлен (последний в обратном порядке, но failing не помешал)
-        self.assertFalse(
-            first._is_running, "first должен быть остановлен несмотря на ошибку failing"
-        )
+        # first is stopped (the last one is in reverse order, but failing didn't hurt)
+        self.assertFalse(first._is_running, "first should be stopped despite the failing error")
 
 
 if __name__ == "__main__":

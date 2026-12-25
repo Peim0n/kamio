@@ -34,6 +34,7 @@ Key gotchas covered
 
 Every gotcha is proven with assertions that run **without an MQTT broker**.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -44,15 +45,15 @@ from typing import Any, Dict, List, Optional
 from kamio.plugins.base import Plugin
 from kamio.plugins.loader import PluginContext, PluginLoader
 
-logging.disable(logging.CRITICAL)  # заглушаем логи во время тестов
+logging.disable(logging.CRITICAL)  # suppress logs during tests
 
 # ---------------------------------------------------------------------------
-# Mock-инфраструктура
+# Mock infrastructure
 # ---------------------------------------------------------------------------
 
 
 class MockEventBus:
-    """Минимальный EventBus с отслеживанием подписок."""
+    """Minimal EventBus with subscription tracking."""
 
     def __init__(self) -> None:
         self._subs: dict[str, list] = {}
@@ -81,7 +82,7 @@ class MockEventBus:
 
 
 class MockHooks:
-    """Заглушка HooksManager."""
+    """HooksManager stub."""
 
     def __init__(self) -> None:
         self._hooks: dict[str, list] = {}
@@ -104,7 +105,7 @@ class MockHooks:
 
 
 class MockApp:
-    """Упрощённый KamioApp для тестирования плагинов."""
+    """Simplified KamioApp for testing plugins."""
 
     def __init__(self) -> None:
         self.event_bus = MockEventBus()
@@ -121,12 +122,12 @@ class MockApp:
 
 
 # ---------------------------------------------------------------------------
-# Тестовые плагины
+# Test plugins
 # ---------------------------------------------------------------------------
 
 
 class SimplePlugin(Plugin):
-    """Базовый тестовый плагин."""
+    """Basic test plugin."""
 
     @property
     def name(self) -> str:
@@ -141,7 +142,7 @@ class SimplePlugin(Plugin):
 
 
 class DependentPlugin(Plugin):
-    """Плагин с зависимостью."""
+    """Plugin with dependency."""
 
     @property
     def name(self) -> str:
@@ -160,7 +161,7 @@ class DependentPlugin(Plugin):
 
 
 class BaseDepPlugin(Plugin):
-    """Базовый плагин-зависимость."""
+    """Basic plugin dependency."""
 
     @property
     def name(self) -> str:
@@ -175,24 +176,24 @@ class BaseDepPlugin(Plugin):
 
 
 # ---------------------------------------------------------------------------
-# Тесты
+# Tests
 # ---------------------------------------------------------------------------
 
 
 class TestLoadOrder(unittest.IsolatedAsyncioTestCase):
-    """Gotcha #1-2: порядок загрузки и зависимости до configure."""
+    """Gotcha #1-2: load order and dependencies before configure."""
 
     async def test_dependencies_loaded_before_configure(self):
-        # НЕПРАВИЛЬНО: ожидать, что configure вызывается до загрузки зависимостей
-        # ПРАВИЛЬНО: зависимости загружаются ДО configure основного плагина
+        # WRONG: expect configure to be called before loading dependencies
+        # CORRECT: dependencies are loaded BEFORE configure of the main plugin
         #
-        # Код (loader.py:166-169):
-        #   await self._ensure_dependencies(instance)  # СНАЧАЛА зависимости
+        # Code (loader.py:166-169):
+        #   await self._ensure_dependencies(instance) # dependencies FIRST
         #   if config:
-        #       instance.configure(config)              # ПОТОМ configure
+        #       instance.configure(config) # THEN configure
         #
-        # Это означает, что on_load зависимости выполняется с пустым конфигом,
-        # даже если зависимый плагин ещё не сконфигурирован.
+        # This means that on_load of the dependency is executed with an empty config,
+        # even if the dependent plugin has not yet been configured.
 
         call_order: list[str] = []
 
@@ -233,23 +234,23 @@ class TestLoadOrder(unittest.IsolatedAsyncioTestCase):
 
         await loader.load_plugin(MainPlugin, config={"key": "value"})
 
-        # Порядок: dep_on_load → main_configure → main_on_load
-        # dep загружается ВНУТРИ _ensure_dependencies, ДО configure main
+        # Order: dep_on_load → main_configure → main_on_load
+        # dep is loaded INSIDE _ensure_dependencies BEFORE configure main
         self.assertEqual(call_order, ["dep_on_load", "main_configure", "main_on_load"])
 
     async def test_subscribe_events_after_on_load(self):
-        # НЕПРАВИЛЬНО: подписываться на события внутри on_load через app.event_bus
-        # напрямую — эти подписки не отслеживаются и утекают при unload
-        # ПРАВИЛЬНО: использовать context.subscribe() внутри on_load
-        # или переопределить subscribe_events()
+        # WRONG: Subscribe to events inside on_load via app.event_bus
+        # directly - these subscriptions are not tracked and leak when unloaded
+        # CORRECT: use context.subscribe() inside on_load
+        # or override subscribe_events()
         #
-        # Код (loader.py:174-177):
+        # Code (loader.py:174-177):
         #   await instance.on_load(self.app, context)
-        #   instance.subscribe_events(context)   # ПОСЛЕ on_load
+        #   instance.subscribe_events(context) # AFTER on_load
         #   instance.register_hooks(context)
         #
-        # PluginContext.subscribe() отслеживает подписки для cleanup.
-        # Прямые вызовы app.event_bus.subscribe() — нет.
+        # PluginContext.subscribe() keeps track of subscriptions for cleanup.
+        # There are no direct calls to app.event_bus.subscribe().
 
         app = MockApp()
         loader = PluginLoader(app)
@@ -267,33 +268,36 @@ class TestLoadOrder(unittest.IsolatedAsyncioTestCase):
                 return "1.0"
 
             async def on_load(self, app, context=None) -> None:
-                # ПРАВИЛЬНО: используем context.subscribe
+                # CORRECT: use context.subscribe
                 if context:
                     context.subscribe("test_event", tracked_cb)
-                # НЕПРАВИЛЬНО: прямой вызов — не отслеживается
+                # WRONG: Direct call - not tracked
                 app.event_bus.subscribe("test_event", untracked_cb)
 
         await loader.load_plugin(OrderPlugin)
 
-        # Обе подписки активны
+        # Both subscriptions are active
         self.assertIn(tracked_cb, app.event_bus.list_subscribers("test_event"))
         self.assertIn(untracked_cb, app.event_bus.list_subscribers("test_event"))
 
-        # Выгружаем плагин
+        # Unloading the plugin
         await loader.unload_plugin("order_test")
 
-        # tracked_cb удалён (context отслеживал)
+        # tracked_cb removed (context tracked)
         self.assertNotIn(tracked_cb, app.event_bus.list_subscribers("test_event"))
-        # untracked_cb УТЕЧКА — остался в подписках!
-        self.assertIn(untracked_cb, app.event_bus.list_subscribers("test_event"),
-                       "Прямая подписка в on_load утекает — context её не отслеживает")
+        # untracked_cb LEAK - still subscribed!
+        self.assertIn(
+            untracked_cb,
+            app.event_bus.list_subscribers("test_event"),
+            "Direct subscription to on_load leaks - context does not track it",
+        )
 
 
 class TestPluginNameValidation(unittest.IsolatedAsyncioTestCase):
-    """Gotcha #4: имя плагина не должно быть пустым."""
+    """Gotcha #4: The plugin name should not be empty."""
 
     async def test_empty_name_raises(self):
-        # Код (loader.py:160-161):
+        # Code (loader.py:160-161):
         #   if not instance.name:
         #       raise ValueError("...empty name")
 
@@ -312,11 +316,11 @@ class TestPluginNameValidation(unittest.IsolatedAsyncioTestCase):
         app = MockApp()
         loader = PluginLoader(app)
 
-        with self.assertRaises(ValueError, msg="Пустое имя должно вызывать ValueError"):
+        with self.assertRaises(ValueError, msg="An empty name should raise a ValueError"):
             await loader.load_plugin(EmptyNamePlugin)
 
     async def test_duplicate_name_raises(self):
-        # Код (loader.py:162-163):
+        # Code (loader.py:162-163):
         #   if instance.name in self._loaded:
         #       raise ValueError("...already loaded")
 
@@ -328,7 +332,7 @@ class TestPluginNameValidation(unittest.IsolatedAsyncioTestCase):
         class AnotherSimplePlugin(Plugin):
             @property
             def name(self) -> str:
-                return "simple"  # то же имя!
+                return "simple"  # same name!
 
             @property
             def version(self) -> str:
@@ -342,15 +346,15 @@ class TestPluginNameValidation(unittest.IsolatedAsyncioTestCase):
 
 
 class TestCircularDependency(unittest.IsolatedAsyncioTestCase):
-    """Gotcha #5: обнаружение циклических зависимостей через _loading set."""
+    """Gotcha #5: detecting circular dependencies via _loading set."""
 
     async def test_circular_dependency_detected(self):
-        # Код (loader.py:348-349):
+        # Code (loader.py:348-349):
         #   if instance.name in self._loading:
         #       raise ValueError("Circular plugin dependency detected...")
         #
-        # _loading — множество имён плагинов в процессе загрузки.
-        # Цикл A → B → A обнаруживается когда A уже в _loading.
+        # _loading - set of plugin names in the load process.
+        # The cycle A → B → A is detected when A is already in _loading.
 
         class PluginA(Plugin):
             @property
@@ -379,7 +383,7 @@ class TestCircularDependency(unittest.IsolatedAsyncioTestCase):
 
             @property
             def dependencies(self) -> List[str]:
-                return ["circ_a"]  # цикл обратно к A!
+                return ["circ_a"]  # loop back to A!
 
             async def on_load(self, app, context=None) -> None:
                 pass
@@ -395,15 +399,15 @@ class TestCircularDependency(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Circular", str(ctx.exception))
 
     async def test_loading_set_cleared_after_success(self):
-        # _loading должен очищаться после успешной загрузки (finally блок)
+        # _loading should be cleared after a successful load (finally block)
         app = MockApp()
         loader = PluginLoader(app)
 
         await loader.load_plugin(SimplePlugin)
-        self.assertEqual(len(loader._loading), 0, "_loading очищен после успешной загрузки")
+        self.assertEqual(len(loader._loading), 0, "_loading cleared after successful load")
 
     async def test_loading_set_cleared_after_failure(self):
-        # _loading должен очищаться даже при ошибке (finally блок)
+        # _loading should be cleared even on error (finally block)
         class FailPlugin(Plugin):
             @property
             def name(self) -> str:
@@ -422,21 +426,21 @@ class TestCircularDependency(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await loader.load_plugin(FailPlugin)
 
-        self.assertEqual(len(loader._loading), 0, "_loading очищен даже после ошибки")
+        self.assertEqual(len(loader._loading), 0, "_loading is cleared even after an error")
 
 
 class TestFindPluginClass(unittest.IsolatedAsyncioTestCase):
-    """Gotcha #6: _find_plugin_class возвращает ПЕРВЫЙ Plugin subclass (по алфавиту)."""
+    """Gotcha #6: _find_plugin_class returns the FIRST Plugin subclass (in alphabetical order)."""
 
     async def test_returns_first_alphabetically(self):
-        # Код (loader.py:389):
+        # Code (loader.py:389):
         #   for attr_name in dir(module):
         #       attr = getattr(module, attr_name)
         #       if isinstance(attr, type) and issubclass(attr, Plugin)...
         #           return attr
         #
-        # dir() возвращает имена в алфавитном порядке.
-        # Если в модуле два Plugin-класса, возвращается первый по алфавиту.
+        # dir() returns names in alphabetical order.
+        # If there are two Plugin classes in a module, the first one is returned in alphabetical order.
 
         import types
 
@@ -470,12 +474,12 @@ class TestFindPluginClass(unittest.IsolatedAsyncioTestCase):
         mod.ZebraPlugin = ZebraPlugin
 
         found = PluginLoader._find_plugin_class(mod)
-        # ApplePlugin идёт раньше по алфавиту в dir()
+        # ApplePlugin comes first alphabetically in dir()
         self.assertIsNotNone(found)
-        self.assertIs(found, ApplePlugin, "Первый по алфавиту Plugin subclass возвращается")
+        self.assertIs(found, ApplePlugin, "The first alphabetically Plugin subclass is returned")
 
     async def test_abstract_class_skipped(self):
-        # Классы с __abstractmethods__ пропускаются
+        # Classes with __abstractmethods__ are skipped
         import types
 
         mod = types.ModuleType("test_mod2")
@@ -485,7 +489,7 @@ class TestFindPluginClass(unittest.IsolatedAsyncioTestCase):
             def name(self) -> str:
                 return "abstract"
 
-            # version не реализован → __abstractmethods__ не пуст
+            # version is not implemented → __abstractmethods__ is not empty
 
         class ConcretePlugin(Plugin):
             @property
@@ -503,35 +507,35 @@ class TestFindPluginClass(unittest.IsolatedAsyncioTestCase):
         mod.ConcretePlugin = ConcretePlugin
 
         found = PluginLoader._find_plugin_class(mod)
-        self.assertIs(found, ConcretePlugin, "Абстрактные классы пропускаются")
+        self.assertIs(found, ConcretePlugin, "Abstract classes are skipped")
 
 
 class TestUnloadNonExistent(unittest.IsolatedAsyncioTestCase):
-    """Gotcha #7: unload несуществующего плагина — warning, не exception."""
+    """Gotcha #7: unload a non-existent plugin - warning, not exception."""
 
     async def test_unload_nonexistent_silent(self):
-        # Код (loader.py:228-231):
+        # Code (loader.py:228-231):
         #   plugin = self._loaded.get(plugin_name)
         #   if plugin is None:
         #       logger.warning(f"unload_plugin: '{plugin_name}' not found")
         #       return
         #
-        # Молча возвращается, без исключения.
+        # Returns silently, without exception.
 
         app = MockApp()
         loader = PluginLoader(app)
 
-        # Не должно вызывать исключение
+        # Should not raise an exception
         await loader.unload_plugin("nonexistent_plugin")
-        # Если мы дошли сюда — тест пройден
+        # If we got here, the test is passed
         self.assertTrue(True)
 
 
 class TestOnUnloadFailureCleanup(unittest.IsolatedAsyncioTestCase):
-    """Gotcha #8: ошибка on_unload не предотвращает cleanup (try/finally)."""
+    """Gotcha #8: on_unload error does not prevent cleanup (try/finally)."""
 
     async def test_cleanup_runs_even_if_on_unload_fails(self):
-        # Код (loader.py:241-248):
+        # Code (loader.py:241-248):
         #   try:
         #       await plugin.on_unload(self.app)
         #   finally:
@@ -540,7 +544,7 @@ class TestOnUnloadFailureCleanup(unittest.IsolatedAsyncioTestCase):
         #           await self._cleanup_context(context)
         #       del self._loaded[plugin_name]
         #
-        # finally гарантирует cleanup даже при ошибке on_unload.
+        # finally guarantees cleanup even if on_unload fails.
 
         cleanup_callback = MagicMock_sync()
 
@@ -565,33 +569,36 @@ class TestOnUnloadFailureCleanup(unittest.IsolatedAsyncioTestCase):
 
         await loader.load_plugin(FailUnloadPlugin)
 
-        # Подписка активна
+        # Subscription active
         self.assertIn(cleanup_callback, app.event_bus.list_subscribers("test"))
 
-        # on_unload падает, но cleanup всё равно выполняется
+        # on_unload crashes, but cleanup still runs
         with self.assertRaises(RuntimeError):
             await loader.unload_plugin("fail_unload")
 
-        # Плагин удалён из loaded несмотря на ошибку on_unload
+        # Plugin removed from loaded despite on_unload error
         self.assertNotIn("fail_unload", loader._loaded)
 
-        # Подписка удалена (cleanup через context)
-        self.assertNotIn(cleanup_callback, app.event_bus.list_subscribers("test"),
-                         "Cleanup выполнен несмотря на ошибку on_unload")
+        # Subscription deleted (cleanup via context)
+        self.assertNotIn(
+            cleanup_callback,
+            app.event_bus.list_subscribers("test"),
+            "Cleanup completed despite on_unload error",
+        )
 
 
 class TestRuleRemovalFailure(unittest.IsolatedAsyncioTestCase):
-    """Gotcha #9: ошибка удаления правила — warning, правило orphaned."""
+    """Gotcha #9: error deleting a rule - warning, rule orphaned."""
 
     async def test_rule_removal_failure_orphaned(self):
-        # Код (loader.py:214-218):
+        # Code (loader.py:214-218):
         #   for rule_func in list(getattr(context, "_rules", [])):
         #       try:
         #           await self.app.remove_rule(rule_func)
         #       except Exception as e:
         #           logger.warning(f"Failed to remove plugin rule: {e}")
         #
-        # Если remove_rule падает, правило остаётся orphaned — только warning.
+        # If remove_rule fails, the rule remains orphaned - only warning.
 
         class RulePlugin(Plugin):
             @property
@@ -604,8 +611,10 @@ class TestRuleRemovalFailure(unittest.IsolatedAsyncioTestCase):
 
             async def on_load(self, app, context=None) -> None:
                 if context:
+
                     async def my_rule(event, app):
                         pass
+
                     context.add_rule(my_rule)
 
         class FailApp(MockApp):
@@ -617,29 +626,29 @@ class TestRuleRemovalFailure(unittest.IsolatedAsyncioTestCase):
 
         await loader.load_plugin(RulePlugin)
 
-        # Правило добавлено
+        # Rule added
         self.assertEqual(len(app._rules), 1)
 
-        # unload — remove_rule падает, но unload продолжается
-        # on_unload не падает, но _cleanup_context ловит ошибку remove_rule
+        # unload - remove_rule crashes, but unload continues
+        # on_unload does not crash, but _cleanup_context catches the remove_rule error
         await loader.unload_plugin("rule_plugin")
 
-        # Плагин выгружен несмотря на ошибку удаления правила
+        # Plugin unloaded despite rule deletion error
         self.assertNotIn("rule_plugin", loader._loaded)
-        # Правило осталось orphaned в app._rules
-        self.assertEqual(len(app._rules), 1, "Правило orphaned — не удалено из-за ошибки")
+        # The rule remains orphaned in app._rules
+        self.assertEqual(len(app._rules), 1, "Rule orphaned - not deleted due to an error")
 
 
 class TestConfigureReplacesEntireConfig(unittest.IsolatedAsyncioTestCase):
-    """Gotcha #10: configure() заменяет весь конфиг, без merge."""
+    """Gotcha #10: configure() replaces the entire config, without merge."""
 
     async def test_configure_replaces_not_merges(self):
-        # Код (base.py:49-51):
+        # Code (base.py:49-51):
         #   def configure(self, config: Dict[str, Any]) -> None:
         #       self._config = config
         #
-        # НЕ self._config.update(config), а присваивание.
-        # Второй вызов configure полностью стирает первый конфиг.
+        # NOT self._config.update(config), but an assignment.
+        # The second call to configure completely erases the first config.
 
         class ConfigPlugin(Plugin):
             @property
@@ -655,24 +664,24 @@ class TestConfigureReplacesEntireConfig(unittest.IsolatedAsyncioTestCase):
 
         plugin = ConfigPlugin()
 
-        # Первый configure
+        # First configure
         plugin.configure({"host": "localhost", "port": 1883})
         self.assertEqual(plugin._config, {"host": "localhost", "port": 1883})
 
-        # Второй configure — НЕ merge, а полная замена
+        # The second configure is NOT a merge, but a complete replacement
         plugin.configure({"debug": True})
         self.assertEqual(plugin._config, {"debug": True})
-        self.assertNotIn("host", plugin._config, "Старый конфиг полностью стёрт")
-        self.assertNotIn("port", plugin._config, "Старый конфиг полностью стёрт")
+        self.assertNotIn("host", plugin._config, "The old config is completely erased")
+        self.assertNotIn("port", plugin._config, "The old config is completely erased")
 
     async def test_default_config_empty(self):
-        # По умолчанию _config = {} (base.py:26)
+        # Default _config = {} (base.py:26)
         plugin = SimplePlugin()
         self.assertEqual(plugin._config, {})
 
 
 class TestPluginContextCreateTask(unittest.IsolatedAsyncioTestCase):
-    """Дополнительно: create_task отслеживает задачи для cleanup."""
+    """Additionally: create_task tracks tasks for cleanup."""
 
     async def test_tasks_cancelled_on_unload(self):
         task_started = asyncio.Event()
@@ -703,18 +712,18 @@ class TestPluginContextCreateTask(unittest.IsolatedAsyncioTestCase):
 
         await loader.load_plugin(TaskPlugin)
 
-        # Ждём, пока задача стартует
+        # We wait until the task starts
         await asyncio.wait_for(task_started.wait(), timeout=1.0)
 
-        # Выгружаем — задача должна быть отменена
+        # Unloading - the task must be canceled
         await loader.unload_plugin("task_plugin")
 
-        # Плагин выгружен
+        # Plugin unloaded
         self.assertNotIn("task_plugin", loader._loaded)
 
 
 class TestDependentsBlockUnload(unittest.IsolatedAsyncioTestCase):
-    """Дополнительно: нельзя выгрузить плагин, от которого зависят другие."""
+    """Additionally: you cannot unload a plugin that others depend on."""
 
     async def test_unload_blocked_by_dependent(self):
         app = MockApp()
@@ -729,27 +738,31 @@ class TestDependentsBlockUnload(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("required by", str(ctx.exception))
 
-        # Оба плагина остаются загруженными
+        # Both plugins remain loaded
         self.assertIn("base_dep", loader._loaded)
         self.assertIn("dependent", loader._loaded)
 
 
 # ---------------------------------------------------------------------------
-# Вспомогательные mock-классы
+# Helper mock classes
 # ---------------------------------------------------------------------------
 
 
 def MagicMock_async():
-    """Создаёт async mock-функцию."""
+    """Creates an async mock function."""
+
     async def _mock(data=None):
         pass
+
     return _mock
 
 
 def MagicMock_sync():
-    """Создаёт sync mock-функцию."""
+    """Creates a sync mock function."""
+
     def _mock(data=None):
         pass
+
     return _mock
 
 
