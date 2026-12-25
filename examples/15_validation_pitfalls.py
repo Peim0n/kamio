@@ -1,28 +1,29 @@
 """
-15 — Validation Pitfalls (подводные камни валидации)
-====================================================
+15 — Validation Pitfalls
+=====================================================================
 
-ГЛУБОКОЕ ПОГРУЖЕНИЕ для разработчиков фреймворка.
+DEEP DIVE for framework developers.
 
-В этом файле демонстрируются неочевидные поведения системы валидации Kamio:
+This file demonstrates non-obvious behaviors of the Kamio validation system:
 
-    1. Конструктор kwargs валидируются (min/max, choices), неизвестные — warning
-    2. Невалидный default — warning при объявлении класса (device_meta)
-    3. Строка "42" коэрцируется в float и сохраняется как float; "abc" → ValueError
-    4. Choices: строка "42" != int 42 — валидация choices использует точное сравнение
-    5. bool исключён из числового приведения (True на float-поле → ValueError)
-    6. handle_state валидирует ВСЕ поля ДО применения ЛЮБОГО (атомарность)
-    7. handle_config атомарен — все поля валидируются до применения любого
-    8. Неизвестные/non-writable поля в handle_state тихо игнорируются (DEBUG log)
-    9. required=True — warning при пустом значении, но НЕ ошибка
-   10. Опечатки в kwargs (writablee=True) — теперь ловятся warning'ом
-   11. _set_state обходит валидацию полностью (внутренний метод)
-   12. Команды с префиксом set_ авто-маршрутизируются в handle_state (HA совместимость)
+    1. Constructor kwargs are validated (min/max, choices), unknown ones - warning
+    2. Invalid default - warning when declaring a class (device_meta)
+    3. The string "42" is coerced into a float and stored as a float; "abc" → ValueError
+    4. Choices: string "42" != int 42 - choices validation uses exact comparison
+    5. bool is excluded from the numeric cast (True on a float field → ValueError)
+    6. handle_state validates ALL fields BEFORE applying ANY (atomicity)
+    7. handle_config is atomic - all fields are validated before applying any
+    8. Unknown/non-writable fields in handle_state are silently ignored (DEBUG log)
+    9. required=True - warning if the value is empty, but NOT an error
+   10. Typos in kwargs (writablee=True) - now caught by warning
+   11. _set_state bypasses validation completely (internal method)
+   12. Commands with the set_ prefix are auto-routed to handle_state (HA compatibility)
 
-Запуск (БЕЗ MQTT-брокера)::
+Run (WITHOUT MQTT broker)::
 
     python examples/15_validation_pitfalls.py
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -31,246 +32,256 @@ import logging
 from kamio import Device, command, config, state, telemetry
 from kamio.data_fields import Field
 
-# Тихое логирование, чтобы вывод был чистым
+# Silent logging to keep output clean
 logging.basicConfig(level=logging.CRITICAL)
 
 
 # =====================================================================
-# 1. Конструктор kwargs валидируются (раньше обходили — теперь нет)
+# 1. Constructor kwargs are validated (it used to be bypassed - now it’s not)
 # =====================================================================
 
+
 class Thermostat(Device):
-    """Термостат с min/max ограничениями."""
+    """Thermostat with min/max restrictions."""
+
     temperature: float = state(default=22.0, min=0.0, max=100.0)
     mode: str = state(default="auto", choices=("auto", "manual", "off"))
 
 
 def test_constructor_kwargs_bypass_validation():
-    """kwargs в __init__ проходят ту же валидацию, что и handle_state.
+    """kwargs in __init__ undergo the same validation as handle_state.
 
-    Раньше kwargs шли через initial field storage и обходили валидацию —
-    это была ловушка.  Теперь ``Thermostat(temperature=999.0)`` сразу
-    бросает ValueError, как и ``handle_state``.
+    Previously, kwargs went through initial field storage and bypassed validation -
+    it was a trap.  Now ``Thermostat(temperature=999.0)`` immediately
+    raises ValueError, as does ``handle_state``.
 
-    ПРАВИЛЬНО:
-        dev = Thermostat(temperature=50.0)   # OK — валидное значение
-        dev = Thermostat(temperature=999.0)  # ValueError сразу в __init__
+    CORRECT:
+        dev = Thermostat(temperature=50.0) # OK - valid value
+        dev = Thermostat(temperature=999.0) # ValueError immediately in __init__
     """
-    # 999.0 > max=100.0 — валидация срабатывает прямо в конструкторе
+    # 999.0 > max=100.0 — validation is triggered directly in the constructor
     try:
         Thermostat(temperature=999.0)
-        assert False, "Должно было вызвать ValueError для 999.0 > max=100.0"
+        assert False, "Should have raised a ValueError for 999.0 > max=100.0"
     except ValueError as e:
-        assert "temperature" in str(e), f"Ошибка должна называть поле: {e}"
+        assert "temperature" in str(e), f"The error should name the field: {e}"
 
-    # То же самое для choices: "invalid" нет в choices -> ValueError
+    # Same for choices: "invalid" is not in choices -> ValueError
     try:
         Thermostat(mode="invalid")
-        assert False, "Должно было вызвать ValueError для mode='invalid'"
+        assert False, "Should have raised a ValueError for mode='invalid'"
     except ValueError as e:
-        assert "Must be one of" in str(e), f"Ожидали перечисление choices: {e}"
+        assert "Must be one of" in str(e), f"Expected enum choices: {e}"
 
-    # Неизвестные kwargs игнорируются с warning (опечатки видны в логе)
+    # Unknown kwargs are ignored with a warning (typos are visible in the log)
     dev_ok = Thermostat(temperature=50.0)
     assert dev_ok.temperature.get() == 50.0
-    Thermostat(units="celsius")  # warning: unknown init kwarg — не падение
+    Thermostat(units="celsius")  # warning: unknown init kwarg - no crash
 
-    # handle_state валидирует тем же способом
+    # handle_state validates in the same way
     dev3 = Thermostat()
 
     async def _check():
         try:
             await dev3.handle_state({"temperature": 999.0})
-            assert False, "Должно было вызвать ValueError для 999.0 > max=100.0"
+            assert False, "Should have raised a ValueError for 999.0 > max=100.0"
         except ValueError as e:
-            assert "too high" in str(e), f"Ожидали 'too high', получили: {e}"
+            assert "too high" in str(e), f"Expected 'too high', got: {e}"
 
     asyncio.run(_check())
-    print("[OK] 1. Конструктор kwargs валидируются: ValueError в __init__")
+    print("[OK] 1. Constructor kwargs are validated: ValueError in __init__")
 
 
 # =====================================================================
-# 2. _apply_defaults тоже обходят валидацию
+# 2. _apply_defaults also bypass validation
 # =====================================================================
+
 
 async def test_bad_default_warns():
-    """Невалидный default ловится при объявлении класса.
+    """An invalid default is caught when declaring a class.
 
-    DeviceMeta валидирует каждый default через Field.validate и выдаёт
-    warning в логгере "Kamio.device_meta" — баг виден сразу, а не при
-    первом set().  Само значение при этом применяется (устройство
-    не падает на чужом коде) — это warning, а не ошибка.
+    DeviceMeta validates each default via Field.validate and outputs
+    warning in the logger "Kamio.device_meta" - the bug is visible immediately, and not when
+    first set().  The value itself is applied (device
+    does not crash on someone else's code) - this is a warning, not an error.
 
-    ПРАВИЛЬНО:
-        Исправьте default (или min/max) по предупреждению.
+    CORRECT:
+        Correct default (or min/max) on warning.
     """
     records = []
     handler = logging.Handler()
     handler.emit = lambda record: records.append(record)  # noqa: B023
     meta_logger = logging.getLogger("Kamio.device_meta")
-    # basicConfig(CRITICAL) в этом файле задвинул бы warning — поднимаем уровень явно
+    # basicConfig(CRITICAL) in this file would push a warning - raise the level explicitly
     old_level = meta_logger.level
     meta_logger.setLevel(logging.WARNING)
     meta_logger.addHandler(handler)
     try:
-        # default=-10 нарушает min=0 → warning при объявлении класса
+        # default=-10 violates min=0 → warning when declaring a class
         class SensorWithBadDefault(Device):
             pressure: float = state(default=-10.0, min=0.0, max=100.0)
+
     finally:
         meta_logger.removeHandler(handler)
         meta_logger.setLevel(old_level)
 
     warnings_text = " | ".join(r.getMessage() for r in records)
-    assert "pressure" in warnings_text, f"warning про невалидный default: {warnings_text!r}"
+    assert "pressure" in warnings_text, f"warning about invalid default: {warnings_text!r}"
 
     dev = SensorWithBadDefault()
-    # Значение применилось (warning, не ошибка)
+    # Value applied (warning, not error)
     assert dev.pressure.get() == -10.0
 
-    # А вот явный вызов set() валидирует строго!
+    # But the explicit call to set() is strictly validated!
     try:
         await dev.pressure.set(-20.0)
-        assert False, "Должно было вызвать ValueError для -20.0 < min=0.0"
+        assert False, "Should have raised ValueError for -20.0 < min=0.0"
     except ValueError as e:
         assert "too low" in str(e)
 
-    print("[OK] 2. Невалидный default: warning при объявлении, значение применено")
+    print("[OK] 2. Invalid default: warning when declared, the value is applied")
 
 
 # =====================================================================
-# 3. Строка "42" конвертируется для min/max, но "abc" пропускает min/max
+# 3. String "42" is converted for min/max, but "abc" misses min/max
 # =====================================================================
+
 
 class NumericField(Device):
-    """Поле с числовыми ограничениями."""
+    """Field with numeric restrictions."""
+
     value: float = state(default=50.0, min=0.0, max=100.0)
 
 
 async def test_string_coercion_min_max():
-    """_validate_value коэрцирует значение к объявленному типу поля.
+    """_validate_value coerces the value to the declared type of the field.
 
-    Строка "42" приводится к 42.0 и СОХРАНЯЕТСЯ как float — runtime-значение
-    соответствует аннотации ``float``. Строка, которую нельзя привести
-    к числу ("abc"), вызывает ValueError, а не тихо проходит.
+    The string "42" is reduced to 42.0 and SAVED as a float - runtime value
+    matches the ``float`` annotation. String that cannot be cast
+    to a number ("abc"), raises a ValueError rather than passing silently.
 
-    НЕПРАВИЛЬНО (если ожидается, что строка сохранится как строка):
+    WRONG (if the string is expected to be stored as a string):
         await dev.value.set("42")
-        # Ожидаем dev.value.get() == "42" — но будет 42.0 (float)!
+        # We expect dev.value.get() == "42" - but it will be 42.0 (float)!
 
-    ПРАВИЛЬНО:
-        Понимать, что _validate_value делает type coercion:
-        значение нормализуется к типу аннотации или вызывает ValueError.
+    CORRECT:
+        Understand what _validate_value does as a type coercion:
+        the value is normalized to the annotation type or raises a ValueError.
     """
     dev = NumericField()
 
-    # "42" коэрцируется к 42.0 — сохраняется как float, не строка
+    # "42" is coerced to 42.0 - stored as a float, not a string
     await dev.value.set("42")
-    assert dev.value.get() == 42.0 and isinstance(dev.value.get(), float), (
-        f"'42' коэрцировано в float: {dev.value.get()!r}"
-    )
+    assert dev.value.get() == 42.0 and isinstance(
+        dev.value.get(), float
+    ), f"'42' coerced to float: {dev.value.get()!r}"
 
-    # "150" коэрцируется к 150.0 — max=100.0 нарушен → ValueError
+    # "150" is coerced to 150.0 - max=100.0 violated → ValueError
     try:
         await dev.value.set("150")
-        assert False, "Должно было вызвать ValueError: '150' → 150.0 > max=100.0"
+        assert False, "Should have raised ValueError: '150' → 150.0 > max=100.0"
     except ValueError as e:
         assert "too high" in str(e)
 
-    # "abc" НЕ приводится к float → ValueError, значение не меняется
+    # "abc" is NOT cast to float -> ValueError, value does not change
     try:
         await dev.value.set("abc")
-        assert False, "Должно было вызвать ValueError: 'abc' не float"
+        assert False, "Should have raised ValueError: 'abc' is not float"
     except ValueError as e:
         assert "Invalid type" in str(e)
-    assert dev.value.get() == 42.0, "Значение не изменилось после ошибки валидации"
+    assert dev.value.get() == 42.0, "The value did not change after a validation error"
 
     print('[OK] 3. "42" → 42.0 (float); "abc" → ValueError (type coercion)')
 
 
 # =====================================================================
-# 4. Choices: "42" (строка) != 42 (int) в choices
+# 4. Choices: "42" (string) != 42 (int) in choices
 # =====================================================================
 
+
 class ChoicesField(Device):
-    """Поле с choices, определёнными как int."""
+    """A field with choices defined as an int."""
+
     level: int = state(default=1, choices=(1, 2, 3))
 
 
 async def test_choices_type_sensitivity():
-    """choices использует точное сравнение (in frozenset).
+    """choices uses exact comparison (in frozenset).
 
-    Строка "42" НЕ равна int 42 в frozenset({1, 2, 3}).
-    Даже если значение числовое по смыслу, тип должен совпадать.
+    The string "42" is NOT equal to int 42 in frozenset({1, 2, 3}).
+    Even if the value is numeric in meaning, the type must match.
 
-    НЕПРАВИЛЬНО:
-        await dev.level.set("2")  # Ожидаем, что "2" == 2, но это не так!
+    WRONG:
+        await dev.level.set("2") # Expecting "2" == 2, but it's not!
 
-    ПРАВИЛЬНО:
-        await dev.level.set(2)  # int 2 есть в choices (1, 2, 3)
+    CORRECT:
+        await dev.level.set(2) # int 2 is in choices (1, 2, 3)
     """
     dev = ChoicesField()
 
-    # int 2 есть в choices — проходит
+    # int 2 is in choices - passes
     await dev.level.set(2)
     assert dev.level.get() == 2
 
-    # Строка "2" НЕ равна int 2 в frozenset — ValueError
+    # String "2" is NOT equal to int 2 in frozenset — ValueError
     try:
         await dev.level.set("2")
-        assert False, "Должно было вызвать ValueError: '2' (str) нет в choices (1, 2, 3) как int"
+        assert False, "Should have raised ValueError: '2' (str) not in choices (1, 2, 3) as int"
     except ValueError as e:
         assert "Must be one of" in str(e)
 
-    print('[OK] 4. choices: "2" (str) != 2 (int) — точное сравнение типов')
+    print('[OK] 4. choices: "2" (str) != 2 (int) - exact type comparison')
 
 
 # =====================================================================
-# 5. bool исключён из числового приведения
+# 5. bool is excluded from numeric casting
 # =====================================================================
+
 
 class BoolExclusion(Device):
-    """Поле с min/max, куда bool не должен попадать как 0.0/1.0."""
+    """A field with min/max, where bool should not fall like 0.0/1.0."""
+
     flag: float = state(default=0.5, min=0.0, max=1.0)
 
 
 async def test_bool_excluded_from_numeric_coercion():
-    """bool-значение отклоняется для не-bool поля (никакой коэрции True → 1.0).
+    """bool value is rejected for non-bool field (no coercion True → 1.0).
 
-    isinstance(True, int) == True в Python, и float(True) == 1.0 — поэтому
-    _validate_value явно отклоняет bool для полей с не-bool типом:
-    никакой неявной конвертации True в 1.0 или "True".
+    isinstance(True, int) == True in Python, and float(True) == 1.0 - so
+    _validate_value explicitly rejects bool for fields with non-bool type:
+    no implicit conversion of True to 1.0 or "True".
 
-    НЕПРАВИЛЬНО (если ожидается, что True примется как 1.0):
-        await dev.flag.set(True)  # ValueError, а не 1.0!
+    WRONG (if True is expected to be accepted as 1.0):
+        await dev.flag.set(True) # ValueError, not 1.0!
 
-    ПРАВИЛЬНО:
-        Понимать, что bool отклоняется для не-bool полей, а bool-поле
-        принимает только реальные bool (не 0/1, не "true").
+    CORRECT:
+        Understand that bool is rejected for non-bool fields, but a bool field
+        only accepts real bools (not 0/1, not "true").
     """
     dev = BoolExclusion()
 
-    # True на float-поле → ValueError (bool не коэрцируется в 1.0)
+    # True on a float field → ValueError (bool does not coerce to 1.0)
     try:
         await dev.flag.set(True)
-        assert False, "Должно было вызвать ValueError: bool на float-поле"
+        assert False, "Should have raised ValueError: bool on a float field"
     except ValueError as e:
         assert "Invalid type" in str(e)
 
-    # False тоже отклоняется
+    # False is also rejected
     try:
         await dev.flag.set(False)
-        assert False, "Должно было вызвать ValueError: bool на float-поле"
+        assert False, "Should have raised ValueError: bool on a float field"
     except ValueError as e:
         assert "Invalid type" in str(e)
 
-    # Для сравнения: int 2 коэрцируется в 2.0 и нарушает max=1.0
+    # For comparison: int 2 coerces to 2.0 and violates max=1.0
     try:
         await dev.flag.set(2)
-        assert False, "Должно было вызвать ValueError: 2.0 > max=1.0"
+        assert False, "Should have raised ValueError: 2.0 > max=1.0"
     except ValueError as e:
         assert "too high" in str(e)
 
-    # И симметрично: bool-поле принимает только bool
+    # And symmetrically: a bool field only accepts a bool
     class BoolField(Device):
         flag: bool = state(default=False)
 
@@ -278,81 +289,85 @@ async def test_bool_excluded_from_numeric_coercion():
     await bf.flag.set(True)
     assert bf.flag.get() is True
     try:
-        await bf.flag.set(1)  # int 1 — не bool → ValueError
-        assert False, "Должно было вызвать ValueError: int на bool-поле"
+        await bf.flag.set(1)  # int 1 is not bool → ValueError
+        assert False, "Should have raised ValueError: int on a bool field"
     except ValueError as e:
         assert "expected bool" in str(e)
 
-    print("[OK] 5. bool исключён из приведения (True на float → ValueError)")
+    print("[OK] 5. bool is excluded from the cast (True on float → ValueError)")
 
 
 # =====================================================================
-# 6. handle_state валидирует ВСЕ поля ДО применения ЛЮБОГО (атомарность)
+# 6. handle_state validates ALL fields BEFORE applying ANY (atomicity)
 # =====================================================================
+
 
 class AtomicValidation(Device):
-    """Устройство с двумя полями для проверки атомарности."""
+    """A device with two fields for checking atomicity."""
+
     a: int = state(default=10, min=0, max=100)
     b: int = state(default=20, min=0, max=100)
 
 
 def test_handle_state_atomic_validation():
-    """handle_state сначала валидирует ВСЕ поля, потом применяет.
+    """handle_state first validates ALL fields, then applies.
 
-    Если одно поле невалидно, НИ ОДНО поле не применяется.
-    Это атомарность: all-or-nothing.
+    If one field is invalid, NONE of the fields are applied.
+    This is atomicity: all-or-nothing.
 
-    НЕПРАВИЛЬНО (если ожидается частичное применение):
+    INCORRECT (if partial application is expected):
         await dev.handle_state({"a": 50, "b": 999})
-        # Ожидаем a=50, b=старое — но на самом деле a тоже не меняется!
+        # We expect a=50, b=old - but in fact a doesn't change either!
 
-    ПРАВИЛЬНО:
-        Понимать, что handle_state атомарен: если b невалидно, a не меняется.
+    CORRECT:
+        Understand that handle_state is atomic: if b is invalid, a does not change.
     """
     dev = AtomicValidation()
     assert dev.a.get() == 10 and dev.b.get() == 20
 
     async def _check():
-        # b=999 невалидно (max=100) — вся операция отклоняется
+        # b=999 invalid (max=100) - the entire operation is rejected
         try:
             result = await dev.handle_state({"a": 50, "b": 999})
-            assert False, "Должно было вызвать ValueError для b=999"
+            assert False, "Should have raised a ValueError for b=999"
         except ValueError:
             pass
 
-        # a НЕ изменилось, хотя оно было валидным — атомарность!
-        assert dev.a.get() == 10, f"a должно остаться 10 (атомарность), но стало {dev.a.get()}"
-        assert dev.b.get() == 20, f"b должно остаться 20, но стало {dev.b.get()}"
+        # a has NOT changed, although it was valid - atomicity!
+        assert dev.a.get() == 10, f"a should remain 10 (atomicity), but it becomes {dev.a.get()}"
+        assert dev.b.get() == 20, f"b should remain 20, but it becomes {dev.b.get()}"
 
-        # Теперь валидный запрос — оба применяются
+        # Now the request is valid - both apply
         result = await dev.handle_state({"a": 50, "b": 60})
         assert result == {"a": 50, "b": 60}
         assert dev.a.get() == 50 and dev.b.get() == 60
 
     asyncio.run(_check())
-    print("[OK] 6. handle_state атомарен: если b невалидно, a тоже не применяется")
+    print("[OK] 6. handle_state is atomic: if b is invalid, a is also not applied")
 
 
 # =====================================================================
-# 7. handle_config атомарен (как handle_state)
+# 7. handle_config is atomic (like handle_state)
 # =====================================================================
+
 
 class AtomicConfig(Device):
-    """Устройство с config-полями."""
+    """Device with config fields."""
+
     threshold: float = config(default=22.0)
     offset: float = config(default=0.0)
 
 
 def test_handle_config_atomic():
-    """handle_config валидирует ВСЕ поля до применения ЛЮБОГО.
+    """handle_config validates ALL fields before applying ANY.
 
-    Раньше config применял поля по одному — первая ошибка оставляла
-    частично применённый конфиг.  Теперь контракт тот же, что у
+    Previously, config applied fields one at a time - the first error left
+    partially applied config.  Now the contract is the same as
     handle_state: all-or-nothing.
 
-    ПРАВИЛЬНО:
+    CORRECT:
         await dev.handle_config({"threshold": 30.0, "offset": "bad"})
-        # ValueError — и threshold остаётся 22.0.
+        # ValueError - and threshold remains 22.0.
     """
     dev = AtomicConfig()
     assert dev.threshold == 22.0 and dev.offset == 0.0
@@ -360,141 +375,146 @@ def test_handle_config_atomic():
     async def _check():
         try:
             await dev.handle_config({"threshold": 30.0, "offset": "bad_value"})
-            assert False, "Должно было вызвать ValueError для offset='bad_value'"
+            assert False, "Should have raised a ValueError for offset='bad_value'"
         except ValueError:
             pass
 
-        # threshold НЕ изменился — вся пачка отклонена (атомарность)
-        assert dev.threshold == 22.0, (
-            f"threshold должно остаться 22.0 (атомарность), но стало {dev.threshold}"
-        )
+        # threshold has NOT changed - the entire batch is rejected (atomicity)
+        assert (
+            dev.threshold == 22.0
+        ), f"threshold should remain 22.0 (atomicity), but became {dev.threshold}"
         assert dev.offset == 0.0
 
-        # А полностью валидная пачка применяется целиком
+        # A completely valid pack is used in its entirety
         await dev.handle_config({"threshold": 30.0, "offset": 1.5})
         assert dev.threshold == 30.0 and dev.offset == 1.5
 
     asyncio.run(_check())
-    print("[OK] 7. handle_config атомарен: offset='bad' -> ValueError, threshold не тронут")
+    print("[OK] 7. handle_config is atomic: offset='bad' -> ValueError, threshold not touched")
 
 
 # =====================================================================
-# 8. Unknown/non-writable поля в handle_state тихо игнорируются
+# 8. Unknown/non-writable fields in handle_state are silently ignored
 # =====================================================================
+
 
 class WritableFields(Device):
-    """Устройство с writable и non-writable полями."""
+    """Device with writable and non-writable fields."""
+
     power: bool = state(default=False, writable=True)
     firmware_version: str = state(default="1.0", writable=False)
     energy: float = telemetry(default=0.0, unit="Wh")
 
 
 def test_unknown_and_non_writable_ignored():
-    """handle_state тихо игнорирует неизвестные и non-writable поля.
+    """handle_state silently ignores unknown and non-writable fields.
 
-    Неизвестные поля → DEBUG log, пропуск.
-    Non-writable state поля → DEBUG log, пропуск.
-    Telemetry поля → DEBUG log, пропуск (kind != "state").
+    Unknown fields → DEBUG log, skip.
+    Non-writable state fields → DEBUG log, skip.
+    Telemetry fields → DEBUG log, skip (kind != "state").
 
-    НЕПРАВИЛЬНО (если ожидается ошибка для неизвестного поля):
+    WRONG (if an error is expected for an unknown field):
         await dev.handle_state({"unknown_field": 123})
-        # Ожидаем KeyError/ValueError — но тихо игнорируется!
+        # Expect KeyError/ValueError - but silently ignored!
 
-    ПРАВИЛЬНО:
-        Понимать, что handle_state возвращает только применённые изменения.
-        Проверяйте результат, чтобы узнать, что было применено.
+    CORRECT:
+        Understand that handle_state only returns applied changes.
+        Check the result to see what was applied.
     """
     dev = WritableFields()
 
     async def _check():
-        # Неизвестное поле — тихо игнорируется
+        # Unknown field - silently ignored
         result = await dev.handle_state({"unknown_field": 123})
-        assert result == {}, "Неизвестное поле тихо проигнорировано, результат пуст"
+        assert result == {}, "Unknown field silently ignored, result empty"
 
-        # Non-writable state поле — тихо игнорируется
+        # Non-writable state field - silently ignored
         result = await dev.handle_state({"firmware_version": "2.0"})
-        assert result == {}, "Non-writable поле тихо проигнорировано"
-        assert dev.firmware_version.get() == "1.0", "firmware_version не изменился"
+        assert result == {}, "Non-writable field quietly ignored"
+        assert dev.firmware_version.get() == "1.0", "firmware_version has not changed"
 
-        # Telemetry поле — тихо игнорируется (kind != "state")
+        # Telemetry field - silently ignored (kind != "state")
         result = await dev.handle_state({"energy": 99.0})
-        assert result == {}, "Telemetry поле тихо проигнорировано в handle_state"
+        assert result == {}, "Telemetry field silently ignored in handle_state"
 
-        # Writable state поле — применяется
+        # Writable state field - applied
         result = await dev.handle_state({"power": True})
-        assert result == {"power": True}, "power применён"
+        assert result == {"power": True}, "power applied"
         assert dev.power.get() is True
 
     asyncio.run(_check())
-    print("[OK] 8. Unknown/non-writable/telemetry поля тихо игнорируются в handle_state")
+    print("[OK] 8. Unknown/non-writable/telemetry fields are quietly ignored in handle_state")
 
 
 # =====================================================================
-# 9. required=True — warning при пустом значении, но НЕ ошибка
+# 9. required=True - warning if the value is empty, but NOT an error
 # =====================================================================
+
 
 class RequiredField(Device):
-    """Поле с required=True — предупреждение, но не исключение."""
+    """A field with required=True is a warning, but not an exception."""
+
     sensor_id: str = state(default=None, required=True)
     temperature: float = telemetry(default=0.0, required=True)
 
 
 def test_required_warns_not_enforced():
-    """required=True — это метка для схемы + warning при пустом значении.
+    """required=True is a label for schema + warning when the value is empty.
 
-    __init__ предупреждает, если required-поле осталось без значения,
-    но ошибку не бросает — устройство должно уметь стартовать без
-    опционального железа.  handle_state required тоже не проверяет.
+    __init__ warns if the required field is left without a value,
+    but it doesn’t throw an error - the device should be able to start without
+    optional hardware.  handle_state required doesn't check either.
 
-    НЕПРАВИЛЬНО (если ожидается ошибка для None при required=True):
-        dev = RequiredField()  # sensor_id=None, но required=True
-        # Ошибки нет — только warning в логе!
+    WRONG (if an error is expected for None when required=True):
+        dev = RequiredField() # sensor_id=None, but required=True
+        # There is no error - only a warning in the log!
 
-    ПРАВИЛЬНО:
-        Проверяйте required вручную в on_init, если нужен hard-fail.
+    CORRECT:
+        Check required manually in on_init if you need a hard-fail.
     """
     dev = RequiredField()
-    # sensor_id=None несмотря на required=True — никакой ошибки
-    assert dev.sensor_id.get() is None, "required=True не предотвращает None"
+    # sensor_id=None despite required=True - no error
+    assert dev.sensor_id.get() is None, "required=True does not prevent None"
     assert dev.temperature.get() == 0.0
 
-    # Проверим, что required=True есть в схеме (это его единственное применение)
+    # Let's check that required=True is in schema (this is its only use)
     schema = RequiredField.get_schema()
-    assert schema["fields"]["sensor_id"]["required"] is True, "required=True в схеме"
+    assert schema["fields"]["sensor_id"]["required"] is True, "required=True in schema"
 
-    # handle_state тоже не проверяет required: None проходит валидацию.
-    # Поскольку старое значение тоже None, applied_changes пуст
-    # (handle_state возвращает только фактические изменения).
+    # handle_state also does not check required: None passes validation.
+    # Since the old value is also None, applied_changes is empty
+    # (handle_state only returns actual changes).
     async def _check():
         result = await dev.handle_state({"sensor_id": None})
-        assert result == {}, "None→None не считается изменением"
-        # А теперь реальное изменение на str — применяется
+        assert result == {}, "None→None is not considered a change"
+        # And now the real change to str is applied
         result = await dev.handle_state({"sensor_id": "s-1"})
-        assert result == {"sensor_id": "s-1"}, "str применён при required=True"
+        assert result == {"sensor_id": "s-1"}, "str applied when required=True"
 
     asyncio.run(_check())
-    print("[OK] 9. required=True: warning при None, ошибки нет — метка для схемы")
+    print("[OK] 9. required=True: warning if None, no error - label for schema")
 
 
 # =====================================================================
-# 10. Опечатки в kwargs ловятся warning'ом (не проходят тихо)
+# 10. Typos in kwargs are caught by warning (do not pass silently)
 # =====================================================================
+
 
 def test_misspelled_kwargs_warns():
-    """Опечатка в параметре state() теперь выдаёт предупреждение.
+    """A typo in the state() parameter now generates a warning.
 
-    **metadata — легитимная точка расширения (driver_params, min_frequency),
-    поэтому неизвестные ключи не отклоняются.  Но ключ, похожий на реальный
-    параметр (writablee → writable), — почти наверняка опечатка, и Kamio
-    предупреждает через логгер "Kamio.fields".
+    **metadata - legitimate extension point (driver_params, min_frequency),
+    therefore unknown keys are not rejected.  But the key looks like a real one
+    parameter (writablee → writable) is almost certainly a typo, and Kamio
+    warns via the logger "Kamio.fields".
 
-    НЕПРАВИЛЬНО:
+    WRONG:
         power: bool = state(default=False, writablee=True)
-        # Думаем, что сделали поле writable, но 'writablee' — опечатка
+        # We think we made the field writable, but 'writablee' is a typo
 
-    ПРАВИЛЬНО:
+    CORRECT:
         power: bool = state(default=False, writable=False)
-        # Правильный параметр 'writable'
+        # The correct parameter is 'writable'
     """
     records = []
     handler = logging.Handler()
@@ -504,129 +524,137 @@ def test_misspelled_kwargs_warns():
     fields_logger.setLevel(logging.WARNING)
     fields_logger.addHandler(handler)
     try:
-        # Опечатка: writablee вместо writable — warning при объявлении класса
+        # Typo: writablee instead of writable - warning when declaring a class
         class TypoField(Device):
             power: bool = state(default=False, writablee=True)
+
     finally:
         fields_logger.removeHandler(handler)
         fields_logger.setLevel(old_level)
 
     warnings_text = " | ".join(r.getMessage() for r in records)
-    assert "writablee" in warnings_text, f"warning про опечатку не выдан: {warnings_text!r}"
-    assert "writable" in warnings_text, f"warning не подсказал 'writable': {warnings_text!r}"
+    assert "writablee" in warnings_text, f"warning about typo not issued: {warnings_text!r}"
+    assert "writable" in warnings_text, f"warning did not prompt 'writable': {warnings_text!r}"
 
     field = TypoField.Kamio_FIELDS["power"]
-    # writable остался True (дефолт), потому что 'writablee' не распознан
+    # writable remained True (default) because 'writablee' was not recognized
     assert field.writable is True
-    # ...и всё ещё лежит в metadata (обратная совместимость)
+    # ...and still lies in metadata (backward compatibility)
     assert field.metadata["writablee"] is True
 
-    print("[OK] 10. Опечатка 'writablee=True' -> warning с подсказкой 'writable'")
+    print("[OK] 10. Typo 'writablee=True' -> warning with hint 'writable'")
 
 
 # =====================================================================
-# 11. _set_state обходит валидацию полностью
+# 11. _set_state bypasses validation completely
 # =====================================================================
+
 
 class SetStateBypass(Device):
-    """Устройство для демонстрации _set_state."""
+    """Device to demonstrate _set_state."""
+
     temperature: float = state(default=22.0, min=0.0, max=100.0)
     mode: str = state(default="auto", choices=("auto", "manual"))
 
 
 async def test_set_state_bypasses_validation():
-    """_set_state использует initial field storage — без валидации и публикации.
+    """_set_state uses initial field storage - without validation or publication.
 
-    Это внутренний метод для зеркалирования состояния без re-publish.
-    Он НЕ вызывает _validate_value и НЕ публикует в MQTT.
+    This is an internal method for mirroring state without re-publishing.
+    It does NOT call _validate_value and does NOT publish to MQTT.
 
-    НЕПРАВИЛЬНО (если ожидается валидация):
-        dev._set_state(temperature=999.0)  # Ожидаем ValueError — но нет!
+    WRONG (if validation expected):
+        dev._set_state(temperature=999.0) # We expect a ValueError - but no!
 
-    ПРАВИЛЬНО:
-        Использовать handle_state для валидируемых изменений.
-        _set_state — только для внутреннего зеркалирования.
+    CORRECT:
+        Use handle_state for validated changes.
+        _set_state - only for internal mirroring.
     """
     dev = SetStateBypass()
 
-    # _set_state принимает 999.0 без проверки min/max
+    # _set_state accepts 999.0 without checking min/max
     dev._set_state(temperature=999.0)
-    assert dev.temperature.get() == 999.0, "_set_state обошёл min/max: 999.0 принято"
+    assert dev.temperature.get() == 999.0, "_set_state bypassed min/max: 999.0 accepted"
 
-    # _set_state принимает "invalid" без проверки choices
+    # _set_state accepts "invalid" without checking choices
     dev._set_state(mode="invalid")
-    assert dev.mode.get() == "invalid", "_set_state обошёл choices: 'invalid' принято"
+    assert dev.mode.get() == "invalid", "_set_state bypassed choices: 'invalid' accepted"
 
-    # Для сравнения: set() валидирует
+    # For comparison: set() validates
     try:
         await dev.temperature.set(999.0)
-        assert False, "set() должен вызвать ValueError для 999.0 > max=100.0"
+        assert False, "set() should raise ValueError for 999.0 > max=100.0"
     except ValueError:
         pass
 
-    print("[OK] 11. _set_state обходит валидацию (initial field storage без _validate_value)")
+    print("[OK] 11. _set_state bypasses validation (initial field storage without _validate_value)")
 
 
 # =====================================================================
-# 12. set_ prefix команды авто-маршрутизируются в handle_state
+# 12. set_ prefix commands are auto-routed to handle_state
 # =====================================================================
+
 
 class HACompatible(Device):
-    """Устройство для HA-совместимости через set_ prefix."""
+    """Device for HA compatibility via set_ prefix."""
+
     brightness: int = state(default=100, min=0, max=255, writable=True)
     read_only: str = state(default="firmware", writable=False)
 
     @command
     async def set_custom(self, value: int):
-        """Команда с set_ prefix, но определённая явно — не авто-маршрутизируется."""
+        """Command with set_ prefix, but defined explicitly, is not auto-routing."""
         return {"custom": value}
 
 
 def test_set_prefix_auto_routing():
-    """Команды set_<field> авто-маршрутизируются в handle_state.
+    """Commands set_<field> are auto-routed to handle_state.
 
-    Если нет явно определённой команды с именем set_<field>,
-    handle_command проверяет: если method_name начинается с "set_"
-    и field_name есть в Kamio_FIELDS и это writable state —
-    вызывает handle_state({field_name: value}).
+    If there is no explicitly defined commands named set_<field>,
+    handle_command checks: if method_name starts with "set_"
+    and field_name is in Kamio_FIELDS and this is writable state -
+    calls handle_state({field_name: value}).
 
-    НЕПРАВИЛЬНО (если ожидается AttributeError для set_brightness):
+    WRONG (if AttributeError is expected for set_brightness):
         await dev.handle_command("set_brightness", {"value": 200})
-        # Ожидаем "Command not found" — но авто-маршрутизация срабатывает!
+        # We expect "Command not found" - but auto-routing works!
 
-    ПРАВИЛЬНО:
-        Понимать, что set_<writable_state_field> работает автоматически.
+    CORRECT:
+        Understand that set_<writable_state_field> works automatically.
     """
     dev = HACompatible()
 
     async def _check():
-        # set_brightness нет в Kamio_COMMANDS, но авто-маршрутизация работает
+        # set_brightness is not in Kamio_COMMANDS, but auto-routing works
         result = await dev.handle_command("set_brightness", {"value": 200})
-        assert result == {"brightness": 200}, f"Авто-маршрутизация set_brightness: {result}"
+        assert result == {"brightness": 200}, f"Auto-routing set_brightness: {result}"
         assert dev.brightness.get() == 200
 
-        # set_read_only: поле non-writable → AttributeError (не маршрутизируется)
+        # set_read_only: non-writable field -> AttributeError (not routable)
         try:
             await dev.handle_command("set_read_only", {"value": "new"})
-            assert False, "Должно вызвать AttributeError: read_only non-writable"
+            assert False, "Should raise AttributeError: read_only non-writable"
         except AttributeError:
             pass
 
-        # set_custom: есть в Kamio_COMMANDS → вызывается как команда, НЕ маршрутируется
+        # set_custom: available in Kamio_COMMANDS → called as command, NOT routed
         result = await dev.handle_command("set_custom", {"value": 42})
-        assert result == {"custom": 42}, "set_custom вызван как команда (не handle_state)"
+        assert result == {"custom": 42}, "set_custom called as command (not handle_state)"
 
     asyncio.run(_check())
-    print("[OK] 12. set_brightness → handle_state; set_custom → команда; set_read_only → AttributeError")
+    print(
+        "[OK] 12. set_brightness → handle_state; set_custom → command; set_read_only → AttributeError"
+    )
 
 
 # =====================================================================
-# Главная функция
+# Main function
 # =====================================================================
+
 
 def main():
     print("=" * 70)
-    print("15 — Validation Pitfalls: подводные камни валидации Kamio")
+    print("15 — Validation Pitfalls: Kamio validation pitfalls")
     print("=" * 70)
     print()
 
@@ -645,7 +673,7 @@ def main():
 
     print()
     print("=" * 70)
-    print("Все тесты прошли! Все поведения подтверждены.")
+    print("All tests passed! All behaviors are confirmed.")
     print("=" * 70)
 
 

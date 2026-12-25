@@ -1,7 +1,7 @@
 """
-08 — Явная телеметрия: чтение из драйвера, опрос и публикация по событию.
+08 - Explicit telemetry: reading from the driver, polling and publishing by event.
 
-Запустите MQTT-брокер на localhost:1883, затем python examples/08_telemetry.py.
+Start the MQTT broker on localhost:1883, then python examples/08_telemetry.py.
 """
 
 import asyncio
@@ -49,7 +49,7 @@ class EnvironmentSensor(Device):
         while True:
             temperature = await driver.read("temperature")
             humidity = await driver.read("humidity")
-            # Отправляем оба показания, даже если они не изменились.
+            # We send both readings, even if they have not changed.
             await self.publish_telemetry(temperature=temperature, humidity=humidity)
             await asyncio.sleep(1)
 
@@ -71,7 +71,7 @@ async def main():
         push = await app.add_device("co2", PushSensor)
         await push.handle_command("report", {"ppm": 430.0})
         await asyncio.sleep(2)
-        logger.info("Последние показания: %s", sensor.get_telemetry_snapshot())
+        logger.info("Latest reading: %s", sensor.get_telemetry_snapshot())
     finally:
         await app.stop()
 

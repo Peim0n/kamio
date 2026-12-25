@@ -151,7 +151,7 @@ async def test_state_manager_sees_local_state_changes():
 
 
 # ---------------------------------------------------------------------------
-# BUG-6 + E1-Б1: event bus envelope {type, ts, data} + awaitable subscribers
+# BUG-6 + E1-B1: event bus envelope {type, ts, data} + awaitable subscribers
 # ---------------------------------------------------------------------------
 
 

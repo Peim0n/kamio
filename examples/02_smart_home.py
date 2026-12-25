@@ -1,23 +1,24 @@
 """
-02 — Smart Home (полный пример)
+02 - Smart Home (full example)
 ================================
 
-Умный дом с несколькими устройствами, правилами автоматизации,
-событийной шиной и хуками жизненного цикла.
+Smart home with multiple devices, automation rules,
+event bus and lifecycle hooks.
 
-Запуск::
+Run::
     python examples/02_smart_home.py
 
-Что демонстрирует:
-    - Несколько классов устройств (свет, датчик движения, термостат, жалюзи)
-    - Правила автоматизации (@rule) внутри классов устройств
-    - Правила на уровне приложения (@app.rule)
-    - Event Bus: подписка на события, кастомные события
-    - Хуки жизненного цикла (on_after_start, on_device_added)
-    - Взаимодействие устройств через app.devices
-    - Конструктор kwargs (target_light_id, target_motion_sensor_id)
-    - Симуляторы (псевдо-устройства для тестирования логики)
+What it demonstrates:
+    - Several classes of devices (lights, motion sensor, thermostat, blinds)
+    - Automation rules (@rule) inside device classes
+    - Rules at the application level (@app.rule)
+    - Event Bus: subscription to events, custom events
+    - Lifecycle hooks (on_after_start, on_device_added)
+    - Device interaction via app.devices
+    - Constructor kwargs (target_light_id, target_motion_sensor_id)
+    - Simulators (pseudo-devices for testing logic)
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -33,14 +34,15 @@ logger = logging.getLogger("smart_home")
 
 
 # =====================================================================
-# Устройства
+# Devices
 # =====================================================================
 
-class DimmableLight(Device):
-    """Диммируемая лампа с яркостью."""
 
-    power: bool = state(default=False, writable=True, description="Питание")
-    brightness: int = state(default=100, min=0, max=255, writable=True, description="Яркость")
+class DimmableLight(Device):
+    """Dimmable lamp with brightness."""
+
+    power: bool = state(default=False, writable=True, description="Food")
+    brightness: int = state(default=100, min=0, max=255, writable=True, description="Brightness")
 
     @command
     async def turn_on(self):
@@ -59,15 +61,15 @@ class DimmableLight(Device):
 
 
 class MotionSensor(Device):
-    """Датчик движения с событием обнаружения."""
+    """Motion sensor with detection event."""
 
-    motion: bool = state(default=False, writable=False, description="Обнаружено движение")
+    motion: bool = state(default=False, writable=False, description="Motion detected")
     last_triggered: Optional[datetime] = state(default=None, writable=False)
-    motion_detected_event = event(description="Событие обнаружения движения")
+    motion_detected_event = event(description="Motion Detection Event")
 
     @command
     async def simulate_motion(self):
-        """Имитировать обнаружение движения (для тестирования)."""
+        """Simulate motion detection (for testing)."""
         await self.motion.set(True)
         await self.last_triggered.set(datetime.now())
         await self.emit("motion_detected_event", {"timestamp": datetime.now().isoformat()})
@@ -82,34 +84,44 @@ class MotionSensor(Device):
 
 
 class Thermostat(Device):
-    """Термостат с целевой температурой и режимом нагрева."""
+    """Thermostat with target temperature and heating mode."""
 
-    current_temp: float = telemetry(default=22.0, unit="°C", description="Текущая температура")
-    target_temp: float = state(default=22.0, min=10.0, max=35.0, writable=True, description="Целевая температура")
-    heating: bool = state(default=False, writable=False, description="Активен ли нагрев")
+    current_temp: float = telemetry(default=22.0, unit="°C", description="Current temperature")
+    target_temp: float = state(
+        default=22.0, min=10.0, max=35.0, writable=True, description="Target temperature"
+    )
+    heating: bool = state(default=False, writable=False, description="Is heating active?")
     mode: str = state(default="auto", choices=("auto", "manual", "off"), writable=True)
 
     @rule(fields=["current_temp", "target_temp"])
     async def regulate(self, event: RuleEvent, app: KamioApp):
-        """Автоматическое регулирование температуры."""
+        """Automatic temperature control."""
         if self.mode.get() == "off":
             await self.heating.set(False)
             return
         if self.current_temp.get() < self.target_temp.get() - 0.5:
             if not self.heating.get():
                 await self.heating.set(True)
-                logger.info(f"🔥 Thermostat {self.node.device_id} heating ON (temp={self.current_temp.get()}°C, target={self.target_temp.get()}°C)")
+                logger.info(
+                    f"🔥 Thermostat {self.node.device_id} heating ON (temp={self.current_temp.get()}°C, target={self.target_temp.get()}°C)"
+                )
         elif self.current_temp.get() >= self.target_temp.get():
             if self.heating.get():
                 await self.heating.set(False)
-                logger.info(f"🔥 Thermostat {self.node.device_id} heating OFF (temp={self.current_temp.get()}°C)")
+                logger.info(
+                    f"🔥 Thermostat {self.node.device_id} heating OFF (temp={self.current_temp.get()}°C)"
+                )
 
 
 class WindowBlinds(Device):
-    """Управляемые жалюзи с положением 0-100%."""
+    """Controllable blinds with 0-100% position."""
 
-    position: int = state(default=0, min=0, max=100, writable=True, description="Положение 0=закрыты, 100=открыты")
-    moving_state: str = state(default="idle", choices=("idle", "opening", "closing"), writable=False)
+    position: int = state(
+        default=0, min=0, max=100, writable=True, description="Position 0=closed, 100=open"
+    )
+    moving_state: str = state(
+        default="idle", choices=("idle", "opening", "closing"), writable=False
+    )
 
     @command
     async def open_fully(self):
@@ -128,19 +140,19 @@ class WindowBlinds(Device):
             return
         await self.moving_state.set("opening" if target > self.position.get() else "closing")
         logger.info(f"🪟 Blinds {self.node.device_id} {self.moving_state.get()} → {target}%")
-        await asyncio.sleep(1.0)  # Имитация движения
+        await asyncio.sleep(1.0)  # Simulation of movement
         await self.position.set(target)
         await self.moving_state.set("idle")
         logger.info(f"🪟 Blinds {self.node.device_id} reached {target}%")
 
 
 class DoorSensor(Device):
-    """Датчик двери с режимом охраны."""
+    """Door sensor with security mode."""
 
-    is_open: bool = state(default=False, writable=False, description="Дверь открыта")
-    security_armed: bool = state(default=False, writable=True, description="Режим охраны")
+    is_open: bool = state(default=False, writable=False, description="The door is open")
+    security_armed: bool = state(default=False, writable=True, description="Security mode")
     last_opened: Optional[datetime] = state(default=None, writable=False)
-    intrusion_event = event(description="Событие вторжения")
+    intrusion_event = event(description="Invasion Event")
 
     @rule(fields=["is_open"])
     async def on_door_change(self, event: RuleEvent, app: KamioApp):
@@ -148,8 +160,13 @@ class DoorSensor(Device):
             await self.last_opened.set(datetime.now())
             if self.security_armed.get():
                 logger.error(f"🚨 ALARM! Door {self.node.device_id} opened while armed!")
-                await self.emit("intrusion_event", {"device_id": self.node.device_id, "time": datetime.now().isoformat()})
-                await app.publish_event("security_alert", {"device_id": self.node.device_id, "type": "intrusion"})
+                await self.emit(
+                    "intrusion_event",
+                    {"device_id": self.node.device_id, "time": datetime.now().isoformat()},
+                )
+                await app.publish_event(
+                    "security_alert", {"device_id": self.node.device_id, "type": "intrusion"}
+                )
             else:
                 logger.info(f"🚪 Door {self.node.device_id} opened")
 
@@ -165,21 +182,22 @@ class DoorSensor(Device):
 
     @command
     async def simulate_open(self):
-        """Имитировать открытие/закрытие двери."""
+        """Simulate opening/closing of a door."""
         await self.is_open.set(not self.is_open.get())
         logger.info(f"🚪 Door {self.node.device_id} {'opened' if self.is_open.get() else 'closed'}")
 
 
 # =====================================================================
-# Контроллеры (устройства для глобальной логики)
+# Controllers (devices for global logic)
 # =====================================================================
 
-class MotionLightController(Device):
-    """Контроллер: включает свет по движению, выключает через задержку."""
 
-    target_light_id: str = state(description="ID лампы")
-    target_motion_sensor_id: str = state(description="ID датчика движения")
-    auto_off_delay: int = state(default=30, min=1, description="Задержка авто-выключения (сек)")
+class MotionLightController(Device):
+    """Controller: turns on the light by movement, turns off after a delay."""
+
+    target_light_id: str = state(description="Lamp ID")
+    target_motion_sensor_id: str = state(description="Motion sensor ID")
+    auto_off_delay: int = state(default=30, min=1, description="Auto-off delay (sec)")
 
     async def on_start(self, node):
         self.app.subscribe_event(
@@ -187,30 +205,39 @@ class MotionLightController(Device):
             self._on_motion,
             filter_fn=lambda d: d.get("device_id") == self.target_motion_sensor_id.get(),
         )
-        logger.info(f"[MotionLightCtrl] Watching {self.target_motion_sensor_id.get()} → {self.target_light_id.get()}")
+        logger.info(
+            f"[MotionLightCtrl] Watching {self.target_motion_sensor_id.get()} → {self.target_light_id.get()}"
+        )
 
     async def _on_motion(self, data: Dict[str, Any]):
         light = self.app.devices.get(self.target_light_id.get())
-        if isinstance(light, DimmableLight) and not self.app.get_state(self.target_light_id.get(), "power"):
+        if isinstance(light, DimmableLight) and not self.app.get_state(
+            self.target_light_id.get(), "power"
+        ):
             await self.app.set_state(self.target_light_id.get(), power=True)
             logger.info(f"[MotionLightCtrl] Motion → light ON")
 
             async def auto_off():
                 await asyncio.sleep(self.auto_off_delay.get())
                 sensor = self.app.devices.get(self.target_motion_sensor_id.get())
-                if isinstance(sensor, MotionSensor) and not self.app.get_state(self.target_motion_sensor_id.get(), "motion"):
+                if isinstance(sensor, MotionSensor) and not self.app.get_state(
+                    self.target_motion_sensor_id.get(), "motion"
+                ):
                     await self.app.set_state(self.target_light_id.get(), power=False)
-                    logger.info(f"[MotionLightCtrl] No motion for {self.auto_off_delay.get()}s → light OFF")
+                    logger.info(
+                        f"[MotionLightCtrl] No motion for {self.auto_off_delay.get()}s → light OFF"
+                    )
 
             self.create_task(auto_off(), name="auto_off")
 
 
 # =====================================================================
-# Симуляторы
+# Simulators
 # =====================================================================
 
+
 class EnvironmentSimulator(Device):
-    """Симулирует изменения температуры для термостата."""
+    """Simulates temperature changes for a thermostat."""
 
     async def on_start(self, node):
         self.create_task(self._simulate(), name="env_sim")
@@ -228,59 +255,71 @@ class EnvironmentSimulator(Device):
 
 
 # =====================================================================
-# Хуки жизненного цикла
+# Lifecycle Hooks
 # =====================================================================
+
 
 async def on_start_hook():
     logger.info("🚀 Smart Home is ONLINE")
+
 
 async def on_device_added(device: Device):
     logger.info(f"🆕 Device added: {device.node.device_id} ({device.device_type()})")
 
 
 # =====================================================================
-# Главный цикл
+# Main loop
 # =====================================================================
-# Главный цикл
+# Main loop
 # =====================================================================
+
 
 async def main():
     app = KamioApp(mqtt_broker="mqtt://localhost:1883", client_id="smart_home_demo")
 
-    # Хуки
+    # Hooks
     app.register_hook("on_after_start", on_start_hook)
     app.register_hook("on_device_added", on_device_added)
 
-    # Подписка на security_alert через Event Bus
-    # (подписчик получает конверт {"type", "ts", "data"} — payload в data)
+    # Subscribe to security_alert via Event Bus
+    # (the subscriber receives an envelope {"type", "ts", "data"} - payload in data)
     app.subscribe_event(
         "security_alert",
         lambda env: logger.critical(f"🚨🚨 SECURITY: {env['data']}"),
     )
 
-    # Подписка на изменения состояния для логирования
+    # Subscribe to state changes for logging
     app.subscribe_event(
         "device_state_changed",
-        lambda env: logger.debug(f"📊 {env['data']['device_id']}.{env['data']['field']}: {env['data']['old_value']} → {env['data']['new_value']}"),
+        lambda env: logger.debug(
+            f"📊 {env['data']['device_id']}.{env['data']['field']}: {env['data']['old_value']} → {env['data']['new_value']}"
+        ),
         filter_fn=lambda d: d.get("field") in ("power", "heating", "is_open", "position"),
     )
 
-    # Регистрация классов
-    for cls in [DimmableLight, MotionSensor, Thermostat, WindowBlinds,
-                DoorSensor, MotionLightController, EnvironmentSimulator]:
+    # Class Registration
+    for cls in [
+        DimmableLight,
+        MotionSensor,
+        Thermostat,
+        WindowBlinds,
+        DoorSensor,
+        MotionLightController,
+        EnvironmentSimulator,
+    ]:
         app.register(cls)
 
-    # Запуск
+    # Launch
     await app.start()
 
-    # Создание устройств
+    # Creating devices
     await app.add_device("hallway_light", DimmableLight)
     await app.add_device("hallway_motion", MotionSensor)
     await app.add_device("living_thermostat", Thermostat, target_temp=21.0)
     await app.add_device("bedroom_blinds", WindowBlinds)
     await app.add_device("front_door", DoorSensor)
 
-    # Контроллер: движение → свет (kwargs передаются в конструктор)
+    # Controller: motion → light (kwargs are passed to the constructor)
     await app.add_device(
         "motion_light_ctrl",
         MotionLightController,
@@ -289,30 +328,32 @@ async def main():
         auto_off_delay=15,
     )
 
-    # Симулятор
+    # Simulator
     await app.add_device("env_sim", EnvironmentSimulator)
 
     logger.info("✅ Smart Home initialized. Press Ctrl+C to stop.")
 
-    # Демонстрация: симулируем события
+    # Demonstration: simulating events
     async def demo():
         await asyncio.sleep(2)
 
-        # 1. Движение → свет включается
+        # 1. Movement → light turns on
         motion = app.devices.get("hallway_motion")
         if motion:
             await motion.simulate_motion()
 
         await asyncio.sleep(3)
 
-        # 2. Меняем температуру
+        # 2. Change the temperature
         thermostat = app.devices.get("living_thermostat")
         if thermostat:
-            await thermostat.publish_telemetry(current_temp=18.0)  # искусственно понижаем температуру
+            await thermostat.publish_telemetry(
+                current_temp=18.0
+            )  # artificially lower the temperature
 
         await asyncio.sleep(3)
 
-        # 3. Открываем дверь в режиме охраны
+        # 3. Open the door in security mode
         door = app.devices.get("front_door")
         if door:
             await door.arm()
@@ -321,9 +362,9 @@ async def main():
 
         await asyncio.sleep(3)
 
-        # 4. Закрываем дверь, разоружаем
+        # 4. Close the door, disarm
         if door:
-            await door.simulate_open()  # закроет
+            await door.simulate_open()  # will close
             await door.disarm()
 
     app.create_task(demo(), name="demo")
@@ -338,24 +379,25 @@ async def main():
 
 
 # =====================================================================
-# Демонстрация: send_command между устройствами
+# Demo: send_command between devices
 # =====================================================================
-# device.send_command(target_device_id, method, params) отправляет
-# команду другому устройству через MQTT и ожидает ACK.
-# Это позволяет устройствам взаимодействовать напрямую, без
-# промежуточного контроллера.
+# device.send_command(target_device_id, method, params) sends
+# command to another device via MQTT and waits for an ACK.
+# This allows devices to communicate directly without
+# intermediate controller.
+
 
 async def demo_send_command(app: KamioApp):
-    """Показывает отправку команд между устройствами."""
-    logger.info("=== Демонстрация: send_command между устройствами ===")
+    """Shows sending commands between devices."""
+    logger.info("=== Demo: send_command between devices ===")
 
     light = app.devices.get("hallway_light")
     if not light:
-        logger.warning("Устройство 'hallway_light' не найдено")
+        logger.warning("Device 'hallway_light' not found")
         return
 
-    # Отправляем команду turn_on на лампу через send_command
-    # Формат: send_command(target_id, method, params, timeout)
+    # Send command turn_on to the lamp via send_command
+    # Format: send_command(target_id, method, params, timeout)
     try:
         ack = await light.send_command(
             target_device_id="hallway_light",
@@ -363,11 +405,11 @@ async def demo_send_command(app: KamioApp):
             params={"value": 200},
             timeout=5.0,
         )
-        logger.info(f"send_command ACK получен: {ack}")
+        logger.info(f"send_command ACK received: {ack}")
     except Exception as e:
-        logger.info(f"send_command: {e} (требуется MQTT-брокер для ACK)")
+        logger.info(f"send_command: {e} (requires MQTT broker for ACK)")
 
-    # send_command можно использовать для управления любым устройством
+    # send_command can be used to control any device
     blinds = app.devices.get("bedroom_blinds")
     if blinds and light:
         try:
@@ -377,116 +419,118 @@ async def demo_send_command(app: KamioApp):
                 params={},
                 timeout=5.0,
             )
-            logger.info(f"Жалюзи → лампа: ACK={ack}")
+            logger.info(f"Blinds → lamp: ACK={ack}")
         except Exception as e:
             logger.info(f"send_command blinds→light: {e}")
 
 
 # =====================================================================
-# Демонстрация: register_async_callback
+# Demo: register_async_callback
 # =====================================================================
-# device.register_async_callback(topic, callback) создаёт
-# lightweight CustomNode, подписанный на указанный MQTT topic.
-# Это позволяет устройству слушать произвольные MQTT-топики,
-# не только стандартные kamio-топики.
+# device.register_async_callback(topic, callback) creates
+# lightweight CustomNode subscribed to the specified MQTT topic.
+# This allows the device to listen to arbitrary MQTT topics,
+# not just standard kamio topics.
+
 
 async def demo_async_callback(app: KamioApp):
-    """Показывает регистрацию кастомного MQTT-колбэка."""
-    logger.info("=== Демонстрация: register_async_callback ===")
+    """Shows registration of a custom MQTT callback."""
+    logger.info("=== Demo: register_async_callback ===")
 
     light = app.devices.get("hallway_light")
     if not light:
         return
 
-    # Регистрируем колбэк на кастомный топик
+    # Registering a callback for a custom topic
     custom_topic = "home/custom/sensor_data"
 
     received_messages = []
 
     async def on_custom_message(topic: str, payload: bytes):
-        """Асинхронный колбэк для кастомного MQTT-топика."""
+        """Asynchronous callback for a custom MQTT topic."""
         received_messages.append((topic, payload))
-        logger.info(f"  [async_callback] Топик: {topic}, payload: {payload[:50]}")
+        logger.info(f"  [async_callback] Topic: {topic}, payload: {payload[:50]}")
 
     light.register_async_callback(custom_topic, on_custom_message)
-    logger.info(f"Зарегистрирован колбэк на топик: {custom_topic}")
+    logger.info(f"A callback has been registered for the topic: {custom_topic}")
 
-    # Публикуем тестовое сообщение в этот топик через MQTT-клиент
+    # We publish a test message to this topic via an MQTT client
     app.mqtt_client.publish(custom_topic, b'{"temp": 23.5}', qos=1)
     await asyncio.sleep(1.0)
 
-    logger.info(f"Получено сообщений через кастомный топик: {len(received_messages)}")
+    logger.info(f"Messages received via custom topic: {len(received_messages)}")
 
-    # Отписываемся — unregister_async_callback удаляет CustomNode
+    # Unsubscribe - unregister_async_callback deletes CustomNode
     light.unregister_async_callback(custom_topic)
-    logger.info("Колбэк удалён через unregister_async_callback")
+    logger.info("Callback removed via unregister_async_callback")
 
 
 # =====================================================================
-# Демонстрация: request_state_sync / request_full_sync
+# Demo: request_state_sync / request_full_sync
 # =====================================================================
-# request_state_sync() немедленно публикует текущие state-поля в MQTT.
-# request_full_sync() публикует все поля (state + config + telemetry).
-# Это полезно для внеочередной синхронизации (например, после
-# ручного изменения атрибутов через _set_state).
+# request_state_sync() immediately publishes the current state fields to MQTT.
+# request_full_sync() publishes all fields (state + config + telemetry).
+# This is useful for out-of-order synchronization (for example, after
+# manually changing attributes via _set_state).
+
 
 async def demo_sync_methods(app: KamioApp):
-    """Показывает синхронизацию состояния с MQTT."""
-    logger.info("=== Демонстрация: request_state_sync / request_full_sync ===")
+    """Shows state synchronization with MQTT."""
+    logger.info("=== Demo: request_state_sync / request_full_sync ===")
 
     light = app.devices.get("hallway_light")
     thermostat = app.devices.get("living_thermostat")
     if not light:
         return
 
-    # Тихо меняем состояние без публикации (через _set_state)
+    # Quietly changing state without publishing (via _set_state)
     light._set_state(power=True, brightness=77)
-    logger.info(f"_set_state: power={app.get_state('hallway_light', 'power')}, brightness={app.get_state('hallway_light', 'brightness')} (без публикации)")
+    logger.info(
+        f"_set_state: power={app.get_state('hallway_light', 'power')}, brightness={app.get_state('hallway_light', 'brightness')} (without publication)"
+    )
 
-    # request_state_sync публикует текущие state-поля в MQTT
+    # request_state_sync publishes the current state fields to MQTT
     await light.request_state_sync()
-    logger.info("request_state_sync() — state-поля опубликованы")
+    logger.info("request_state_sync() - state fields are published")
 
-    # request_full_sync публикует все поля, включая config и telemetry
+    # request_full_sync publishes all fields including config and telemetry
     if thermostat:
         await thermostat.request_full_sync()
-        logger.info(f"thermostat.request_full_sync() — все поля опубликованы")
+        logger.info(f"thermostat.request_full_sync() - all fields are published")
 
-    # Снимки для сравнения
+    # Snapshots for comparison
     logger.info(f"light state snapshot: {light.get_state_snapshot()}")
     if thermostat:
         logger.info(f"thermostat full snapshot: {thermostat.get_full_snapshot()}")
 
 
 # =====================================================================
-# Демонстрация: get_full_snapshot для мониторинга
+# Demo: get_full_snapshot for monitoring
 # =====================================================================
-# get_full_snapshot() возвращает словарь всех полей устройства
-# (state + config + telemetry). Полезно для мониторинга, логирования
-# и создания дашбордов.
+# get_full_snapshot() returns a dictionary of all device fields
+# (state + config + telemetry). Useful for monitoring, logging
+# and creating dashboards.
+
 
 async def demo_full_snapshot_monitoring(app: KamioApp):
-    """Показывает использование get_full_snapshot для мониторинга."""
-    logger.info("=== Демонстрация: get_full_snapshot для мониторинга ===")
+    """Shows the use of get_full_snapshot for monitoring."""
+    logger.info("=== Demo: get_full_snapshot for monitoring ===")
 
-    # Собираем снимки всех устройств
+    # Collecting snapshots of all devices
     all_snapshots = {}
     for dev_id, device in app.devices.items():
         all_snapshots[dev_id] = device.get_full_snapshot()
 
-    # Выводим сводку
+    # We display a summary
     for dev_id, snap in all_snapshots.items():
         field_count = len(snap)
-        logger.info(f"  {dev_id}: {field_count} полей — {list(snap.keys())}")
+        logger.info(f"  {dev_id}: {field_count} fields - {list(snap.keys())}")
 
-    # Пример: находим все устройства с включённым питанием
-    powered_on = [
-        dev_id for dev_id, snap in all_snapshots.items()
-        if snap.get("power") is True
-    ]
-    logger.info(f"Устройства с power=True: {powered_on}")
+    # Example: find all devices with power on
+    powered_on = [dev_id for dev_id, snap in all_snapshots.items() if snap.get("power") is True]
+    logger.info(f"Devices with power=True: {powered_on}")
 
-    # Пример: мониторинг температуры термостата
+    # Example: Monitoring Thermostat Temperature
     thermostat = app.devices.get("living_thermostat")
     if thermostat:
         snap = thermostat.get_full_snapshot()
@@ -494,135 +538,148 @@ async def demo_full_snapshot_monitoring(app: KamioApp):
         target_temp = snap.get("target_temp")
         heating = snap.get("heating")
         logger.info(
-            f"Термостат: текущая={current_temp}°C, "
-            f"целевая={target_temp}°C, нагрев={heating}"
+            f"Thermostat: current={current_temp}°C, " f"target={target_temp}°C, heating={heating}"
         )
 
 
 # =====================================================================
-# Демонстрация: reinitialize
+# Demo: reinitialize
 # =====================================================================
-# device.reinitialize() останавливает и перезапускает устройство
-# на месте (например, после изменения конфигурации).
-# Отключает и заново подключает драйвер, перезапускает телеметрию
-# и keepalive-циклы через on_stop / on_start.
+# device.reinitialize() stops and restarts the device
+# locally (for example, after a configuration change).
+# Disconnects and reconnects the driver, restarts telemetry
+# and keepalive loops via on_stop / on_start.
+
 
 async def demo_reinitialize(app: KamioApp):
-    """Показывает переинициализацию устройства."""
-    logger.info("=== Демонстрация: reinitialize ===")
+    """Shows the device is being reinitialized."""
+    logger.info("=== Demo: reinitialize ===")
 
     thermostat = app.devices.get("living_thermostat")
     if not thermostat:
         return
 
-    # Меняем конфигурацию перед reinitialize
-    logger.info(f"До reinitialize: target_temp={app.get_state('living_thermostat', 'target_temp')}, mode={app.get_state('living_thermostat', 'mode')}")
+    # Changing the configuration before reinitialize
+    logger.info(
+        f"Before reinitialize: target_temp={app.get_state('living_thermostat', 'target_temp')}, mode={app.get_state('living_thermostat', 'mode')}"
+    )
 
-    # Меняем целевую температуру
+    # Changing the target temperature
     await app.set_state("living_thermostat", target_temp=25.0)
-    logger.info(f"После изменения: target_temp={app.get_state('living_thermostat', 'target_temp')}")
+    logger.info(f"After change: target_temp={app.get_state('living_thermostat', 'target_temp')}")
 
-    # Переинициализируем устройство
-    # Это вызывает on_stop (отключение драйвера, отмена задач),
-    # затем переподключение драйвера и on_start (телеметрия, keepalive)
+    # Reinitialize the device
+    # This calls on_stop (disabling driver, canceling tasks),
+    # then reconnect the driver and on_start (telemetry, keepalive)
     try:
         await thermostat.reinitialize()
-        logger.info("Устройство успешно переинициализировано")
-        logger.info(f"После reinitialize: target_temp={app.get_state('living_thermostat', 'target_temp')} (значение сохранено)")
+        logger.info("The device has been successfully reinitialized")
+        logger.info(
+            f"After reinitialize: target_temp={app.get_state('living_thermostat', 'target_temp')} (value saved)"
+        )
     except Exception as e:
-        logger.warning(f"Reinitialize не удался (возможно нет драйвера): {e}")
+        logger.warning(f"Reinitialize failed (possibly missing driver): {e}")
 
 
 # =====================================================================
-# Демонстрация: enable_telemetry = False
+# Demo: enable_telemetry = False
 # =====================================================================
-# Установка enable_telemetry = False на классе или экземпляре
-# полностью отключает автоматическую публикацию телеметрии.
-# Поля telemetry() всё равно объявляются в схеме, но периодические
-# задачи не запускаются.
+# Setting enable_telemetry = False on a class or instance
+# completely disables automatic telemetry publishing.
+# telemetry() fields are still declared in schema, but periodic
+# tasks do not start.
+
 
 class SilentThermostat(Thermostat):
-    """Термостат с отключённой телеметрией для экономии трафика.
+    """Thermostat with telemetry disabled to save traffic.
 
-    Классовый атрибут enable_telemetry = False отключает
-    автоматическую публикацию для всех экземпляров этого класса.
+    Class attribute enable_telemetry = False disables
+    automatic publication for all instances of this class.
     """
 
     enable_telemetry = False
 
 
 async def demo_disable_telemetry(app: KamioApp):
-    """Показывает отключение телеметрии на устройстве."""
-    logger.info("=== Демонстрация: enable_telemetry = False ===")
+    """Indicates telemetry is disabled on the device."""
+    logger.info("=== Demo: enable_telemetry = False ===")
 
-    # Регистрируем и создаём тихий термостат
+    # Register and create a quiet thermostat
     app.register(SilentThermostat)
     silent = await app.add_device("silent_thermostat", SilentThermostat)
 
-    # Проверяем, что телеметрия отключена
+    # Checking that telemetry is disabled
     logger.info(f"SilentThermostat.enable_telemetry = {SilentThermostat.enable_telemetry}")
-    logger.info("Автоматическая телеметрия НЕ запускается (нет периодических задач)")
+    logger.info("Automatic telemetry does NOT run (no periodic tasks)")
 
-    # Поля телеметрии всё равно присутствуют в схеме
+    # Telemetry fields are still present in schema
     schema = SilentThermostat.get_schema()
-    telemetry_fields = {
-        name: f for name, f in schema["fields"].items() if f["kind"] == "telemetry"
-    }
-    logger.info(f"Поля телеметрии в схеме: {list(telemetry_fields.keys())}")
+    telemetry_fields = {name: f for name, f in schema["fields"].items() if f["kind"] == "telemetry"}
+    logger.info(f"Telemetry fields in schema: {list(telemetry_fields.keys())}")
 
-    # Ручной вызов publish()/publish_telemetry() не падает при
-    # enable_telemetry=False: показание сохраняется локально,
-    # но в MQTT не отправляется.
+    # Manual call publish()/publish_telemetry() does not crash when
+    # enable_telemetry=False: reading is saved locally,
+    # but it is not sent to MQTT.
     await silent.publish_telemetry({"current_temp": 19.5})
-    logger.info("publish_telemetry() при enable_telemetry=False — значение сохранено, не отправлено")
+    logger.info("publish_telemetry() with enable_telemetry=False - the value is saved, not sent")
 
-    # Снимок телеметрии доступен независимо от enable_telemetry
+    # Telemetry Snapshot is available regardless of enable_telemetry
     snap = silent.get_telemetry_snapshot()
     logger.info(f"get_telemetry_snapshot(): {snap}")
 
 
 # =====================================================================
-# Расширенная главная функция с дополнительными демонстрациями
+# Expanded main feature with additional demos
 # =====================================================================
 
+
 async def extended_main():
-    """Запускает базовый smart home плюс все дополнительные секции."""
+    """Launches the basic smart home plus all additional sections."""
     app = KamioApp(mqtt_broker="mqtt://localhost:1883", client_id="smart_home_demo")
 
-    # Хуки
+    # Hooks
     app.register_hook("on_after_start", on_start_hook)
     app.register_hook("on_device_added", on_device_added)
 
-    # Подписка на security_alert через Event Bus
-    # (подписчик получает конверт {"type", "ts", "data"} — payload в data)
+    # Subscribe to security_alert via Event Bus
+    # (the subscriber receives an envelope {"type", "ts", "data"} - payload in data)
     app.subscribe_event(
         "security_alert",
         lambda env: logger.critical(f"🚨🚨 SECURITY: {env['data']}"),
     )
 
-    # Подписка на изменения состояния для логирования
+    # Subscribe to state changes for logging
     app.subscribe_event(
         "device_state_changed",
-        lambda env: logger.debug(f"📊 {env['data']['device_id']}.{env['data']['field']}: {env['data']['old_value']} → {env['data']['new_value']}"),
+        lambda env: logger.debug(
+            f"📊 {env['data']['device_id']}.{env['data']['field']}: {env['data']['old_value']} → {env['data']['new_value']}"
+        ),
         filter_fn=lambda d: d.get("field") in ("power", "heating", "is_open", "position"),
     )
 
-    # Регистрация классов
-    for cls in [DimmableLight, MotionSensor, Thermostat, WindowBlinds,
-                DoorSensor, MotionLightController, EnvironmentSimulator]:
+    # Class Registration
+    for cls in [
+        DimmableLight,
+        MotionSensor,
+        Thermostat,
+        WindowBlinds,
+        DoorSensor,
+        MotionLightController,
+        EnvironmentSimulator,
+    ]:
         app.register(cls)
 
-    # Запуск
+    # Launch
     await app.start()
 
-    # Создание устройств
+    # Creating devices
     await app.add_device("hallway_light", DimmableLight)
     await app.add_device("hallway_motion", MotionSensor)
     await app.add_device("living_thermostat", Thermostat, target_temp=21.0)
     await app.add_device("bedroom_blinds", WindowBlinds)
     await app.add_device("front_door", DoorSensor)
 
-    # Контроллер: движение → свет
+    # Controller: motion → light
     await app.add_device(
         "motion_light_ctrl",
         MotionLightController,
@@ -631,13 +688,13 @@ async def extended_main():
         auto_off_delay=15,
     )
 
-    # Симулятор
+    # Simulator
     await app.add_device("env_sim", EnvironmentSimulator)
 
     logger.info("✅ Smart Home initialized.")
 
-    # --- Дополнительные демонстрации ---
-    await asyncio.sleep(2)  # ждём инициализацию
+    # ---Additional demos---
+    await asyncio.sleep(2)  # waiting for initialization
 
     await demo_send_command(app)
     await demo_async_callback(app)
@@ -646,7 +703,7 @@ async def extended_main():
     await demo_reinitialize(app)
     await demo_disable_telemetry(app)
 
-    logger.info("Все демонстрации завершены.")
+    logger.info("All demos are completed.")
     await app.stop()
 
 

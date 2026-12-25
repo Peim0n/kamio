@@ -1,50 +1,51 @@
 """
-18 — Threading vs Async (потоки против асинхронности)
-======================================================
+18 - Threading vs Async (threads versus asynchrony)
+======================================================================
 
-ГЛУБОКОЕ ПОГРУЖЕНИЕ для разработчиков фреймворка.
+DEEP DIVE for framework developers.
 
-Kamio — асинхронный фреймворк, но внутри использует ``threading.Lock`` и
-``threading.RLock`` в нескольких критических местах.  Это сознательное
-решение: некоторые методы вызываются как из event loop, так и из
-участков кода без await.
+Kamio is an asynchronous framework, but internally it uses ``threading.Lock`` and
+``threading.RLock`` in several critical places.  This is conscious
+solution: some methods are called from both the event loop and
+sections of code without await.
 
-ПОДВОХИ И КРАЕВЫЕ СЛУЧАИ:
+Pitfalls and edge cases:
 
-    1. Кэш эха (``_echo_cache``) — ``OrderedDict`` БЕЗ lock.  ``remember``/
-       ``consume`` — O(1) операции без точек переключения, поэтому lock
-       в event-loop-контексте не нужен.
-    2. ``threading.RLock`` в StateManager (``_state_lock``) — рекурсивный.
-       Один поток может захватить lock несколько раз.  Но ``asyncio.Lock``
-       не рекурсивный — повторный ``await lock.acquire()`` в том же таск
-       вызывает deadlock.
-    3. ``BaseCorrelationManager`` БЕЗ lock: все обработчики выполняются
-       как задачи event loop, поэтому таблица pending futures потокобезопасна
-       сама по себе.  ``asyncio.get_running_loop()`` вызывается при
-       регистрации pending — без event loop будет RuntimeError.
-    4. ``_bg_tasks`` (множество) НЕ потокобезопасно.  ``set.add`` и
-       ``set.discard`` в CPython атомарны благодаря GIL, но ``create_task``
-       добавляет в set без lock.  Если два потока одновременно вызовут
-       ``create_task``, может произойти потеря элемента (теоретически).
-    5. Синхронные callbacks в EventBus блокируют event loop.  Если callback
-       выполняет тяжёлую работу (I/O, вычисления), весь event loop стопорится.
-    6. Синхронные hooks в HooksManager тоже блокируют event loop.
-       ``_invoke`` вызывает sync callback напрямую без ``run_in_executor``.
-    7. ``gmqtt.publish`` — синхронный метод, вызываемый в async-методе
-       ``node.publish``.  Это блокирует event loop на время сетевой отправки.
-    8. ``asyncio.get_running_loop()`` в correlation manager:
-       если вызван из потока без loop — RuntimeError при регистрации pending.
+    1. Echo cache (``_echo_cache``) - ``OrderedDict`` WITHOUT lock.  ``remember``/
+       ``consume`` is an O(1) operation without switch points, so lock
+       not needed in event-loop context.
+    2. ``threading.RLock`` in StateManager (``_state_lock``) - recursive.
+       One thread can acquire a lock multiple times.  But ``asyncio.Lock``
+       not recursive - repeat ``await lock.acquire()`` in the same task
+       causes deadlock.
+    3. ``BaseCorrelationManager`` WITHOUT lock: all handlers are executed
+       like event loop tasks, so the pending futures table is thread safe
+       by itself.  ``asyncio.get_running_loop()`` is called when
+       registration is pending - without an event loop there will be a RuntimeError.
+    4. ``_bg_tasks`` (set) is NOT thread safe.  ``set.add`` and
+       ``set.discard`` in CPython is atomic thanks to the GIL, but ``create_task``
+       adds to set without lock.  If two threads call at the same time
+       ``create_task``, element loss may occur (theoretically).
+    5. Synchronous callbacks in EventBus block the event loop.  If callback
+       does the hard work (I/O, calculations), the entire event loop stops.
+    6. Synchronous hooks in HooksManager also block the event loop.
+       ``_invoke`` calls the sync callback directly without ``run_in_executor``.
+    7. ``gmqtt.publish`` - synchronous method called in an async method
+       ``node.publish``.  This blocks the event loop for the duration of the network send.
+    8. ``asyncio.get_running_loop()`` in correlation manager:
+       if called from a thread without a loop - RuntimeError when registering pending.
 
-ПРАВИЛЬНЫЙ ПОДХОД:
-  - Использовать ``asyncio.Lock`` когда возможно (только в async-контексте).
-  - Выносить тяжёлые синхронные операции в ``run_in_executor`` / ``to_thread``.
-  - Понимать, что ``threading.Lock`` в async-коде — компромисс: безопасно
-    для коротких операций, опасно для длинных.
+RIGHT APPROACH:
+  - Use ``asyncio.Lock`` whenever possible (in async context only).
+  - Move heavy synchronous operations to ``run_in_executor`` / ``to_thread``.
+  - Understand that ``threading.Lock`` in async code is a trade-off: safe
+    for short operations, dangerous for long ones.
 
-Запуск (БЕЗ MQTT-брокера)::
+Run (WITHOUT MQTT broker)::
 
     python examples/18_threading_async.py
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -58,21 +59,23 @@ from kamio.core.correlation import BaseCorrelationManager
 from kamio.core.envelope import Envelope, EnvelopeType
 from kamio.core.state import StateManager
 
-# Тихое логирование
+# Silent logging
 logging.basicConfig(level=logging.CRITICAL)
 
 
 # =====================================================================
-# 1. Кэш эха lock-free (OrderedDict) в явной записи состояния
+# 1. Lock-free echo cache (OrderedDict) in explicit state write
 # =====================================================================
 
+
 class LockDevice(Device):
-    """Устройство для тестирования lock-free кэша эха при записи состояния."""
+    """A device for testing the lock-free echo cache when writing state."""
+
     power: bool = state(default=False, writable=True)
 
 
 async def test_threading_lock_in_async():
-    """_echo_cache — OrderedDict без lock: O(1) операции неделимы в event loop."""
+    """_echo_cache — OrderedDict without lock: O(1) operations are indivisible in the event loop."""
     dev = LockDevice()
 
     mock_node = MagicMock()
@@ -80,80 +83,82 @@ async def test_threading_lock_in_async():
     mock_node.publish = AsyncMock()
     dev.node = mock_node
 
-    # Утверждение: никакого lock у кэша нет — он и не нужен.
-    # remember/consume — O(1) словарные операции без await, а значит
-    # неделимы в рамках одного event loop.
-    assert not hasattr(dev, "_cinds_lock"), "Отдельный lock не нужен"
+    # Statement: the cache does not have any lock - it is not needed.
+    # remember/consume — O(1) dictionary operations without await, which means
+    # indivisible within one event loop.
+    assert not hasattr(dev, "_cinds_lock"), "A separate lock is not needed"
     from kamio.device import EchoCache
 
     assert isinstance(dev._echo_cache, EchoCache)
 
-    # Утверждение: кэш обновляется до публикации
+    # Assertion: Cache is updated before publishing
     await dev.power.set(True)
     assert dev.power.get() is True
     assert len(dev._echo_cache) == 1
 
-    # ПРАВИЛЬНО: O(1) структуры данных без lock для коротких операций
-    # в event-loop-контексте; threading.Lock — только там, где реально
-    # есть конкуренция потоков (например, StateManager._state_lock).
+    # CORRECT: O(1) lockless data structures for short operations
+    # in event-loop-context; threading.Lock - only where it is real
+    # there is thread contention (for example, StateManager._state_lock).
 
     await dev.cancel_all_tasks()
 
 
 # =====================================================================
-# 2. threading.RLock в StateManager (рекурсивный)
+# 2. threading.RLock in StateManager (recursive)
 # =====================================================================
 
-async def test_state_manager_rlock():
-    """StateManager использует threading.RLock — рекурсивный lock.
 
-    RLock позволяет одному потоку захватить lock несколько раз.
-    asyncio.Lock не рекурсивный — повторный acquire = deadlock.
+async def test_state_manager_rlock():
+    """StateManager uses threading.RLock - a recursive lock.
+
+    RLock allows one thread to acquire a lock multiple times.
+    asyncio.Lock is not recursive - re-acquire = deadlock.
     """
     sm = StateManager()
 
-    # Утверждение: _state_lock — threading.RLock
-    assert isinstance(sm._state_lock, type(threading.RLock())), (
-        "_state_lock должен быть threading.RLock"
-    )
+    # Statement: _state_lock - threading.RLock
+    assert isinstance(
+        sm._state_lock, type(threading.RLock())
+    ), "_state_lock should be threading.RLock"
 
-    # Утверждение: RLock можно захватить рекурсивно в одном потоке
+    # Claim: RLock can be acquired recursively in a single thread
     with sm._state_lock:
         sm.update_state("dev1", {"power": True})
-        # Рекурсивный захват: update_state тоже берёт lock
-        # RLock позволяет это — не deadlock
+        # Recursive capture: update_state also takes lock
+        # RLock allows this - not deadlock
         with sm._state_lock:
             sm.update_state("dev1", {"brightness": 50})
 
-    # Утверждение: оба обновления применились
+    # Assertion: Both updates have been applied
     state = sm.get_state("dev1")
     assert state["power"] is True
     assert state["brightness"] == 50
 
-    # НЕПРАВИЛЬНО: заменить RLock на asyncio.Lock и вызывать update_state
-    # (синхронный метод) из async-кода — будет TypeError (нельзя await в sync).
+    # WRONG: replace RLock with asyncio.Lock and call update_state
+    # (synchronous method) from async code - there will be a TypeError (you cannot await in sync).
 
-    # ПРАВИЛЬНО: RLock для синхронных методов, которые могут вызываться
-    # рекурсивно (update_state → внутренняя логика → update_state).
+    # CORRECT: RLock for synchronous methods that can be called
+    # recursively (update_state → internal logic → update_state).
 
 
 # =====================================================================
-# 3. threading.RLock в BaseCorrelationManager + get_running_loop под lock
+# 3. threading.RLock in BaseCorrelationManager + get_running_loop under lock
 # =====================================================================
+
 
 async def test_correlation_lock_and_get_running_loop():
-    """BaseCorrelationManager работает БЕЗ lock — только из event loop.
+    """BaseCorrelationManager works WITHOUT lock - only from the event loop.
 
-    Все обработчики вызываются как задачи event loop, поэтому таблица
-    pending futures не требует синхронизации.  get_running_loop()
-    вызывается при регистрации pending — без event loop будет RuntimeError.
+    All handlers are called as event loop tasks, so the table
+    pending futures do not require synchronization.  get_running_loop()
+    called when registering pending - without an event loop there will be a RuntimeError.
     """
     cm = BaseCorrelationManager(max_pending=10)
 
-    # Утверждение: никакого lock нет — все операции идут из event loop
-    assert not hasattr(cm, "_lock"), "correlation manager не использует lock"
+    # Statement: there is no lock - all operations come from the event loop
+    assert not hasattr(cm, "_lock"), "correlation manager does not use lock"
 
-    # Утверждение: в event loop get_running_loop работает, future создаётся
+    # Statement: in the event loop get_running_loop works, the future is created
     publish_called = False
 
     async def fake_publish():
@@ -163,11 +168,11 @@ async def test_correlation_lock_and_get_running_loop():
     async def fake_publish_coro():
         pass
 
-    # Создаём корутину для publish
+    # Create a coroutine for publish
     coro = fake_publish_coro()
 
-    # Запускаем _wait_for_ack с очень коротким timeout
-    # (future никогда не будет resolved → TimeoutError)
+    # Run _wait_for_ack with a very short timeout
+    # (future will never be resolved → TimeoutError)
     try:
         await cm._wait_for_ack(
             target_id="dev1",
@@ -175,82 +180,80 @@ async def test_correlation_lock_and_get_running_loop():
             publish_coro=coro,
             timeout=0.01,
         )
-        assert False, "Должен быть TimeoutError"
+        assert False, "There should be a TimeoutError"
     except asyncio.TimeoutError:
-        pass  # Ожидаемо — никто не резолвит future
+        pass  # As expected - no one will resolve the future
 
-    # Утверждение: publish_coro был awaited
-    assert publish_called or coro.cr_frame is None, (
-        "publish_coro должен быть awaited (даже если future не resolved)"
-    )
+    # Statement: publish_coro was awaited
+    assert (
+        publish_called or coro.cr_frame is None
+    ), "publish_coro must be awaited (even if the future is not resolved)"
 
-    # Утверждение: pending очищен после timeout (finally-блок)
-    assert len(cm._pending) == 0, (
-        "pending должен быть очищен в finally-блоке"
-    )
+    # Statement: pending is cleared after timeout (finally block)
+    assert len(cm._pending) == 0, "pending must be cleared in the finally block"
 
-    # НЕПРАВИЛЬНО: вызывать _wait_for_ack из потока без event loop.
-    # get_running_loop() поднимёт RuntimeError — pending не регистрируется.
+    # WRONG: Call _wait_for_ack from a thread without an event loop.
+    # get_running_loop() will raise RuntimeError - pending is not registered.
 
-    # ПРАВИЛЬНО: всегда вызывать из event loop.  Если нужен вызов из
-    # другого потока — использовать asyncio.run_coroutine_threadsafe.
+    # CORRECT: Always call from an event loop.  If you need a call from
+    # another thread - use asyncio.run_coroutine_threadsafe.
 
 
 # =====================================================================
-# 4. _bg_tasks set НЕ потокобезопасен
+# 4. _bg_tasks set is NOT thread safe
 # =====================================================================
+
 
 async def test_bg_tasks_not_thread_safe():
-    """_bg_tasks — обычное set, без lock.  CPython GIL делает add/discard
-    атомарными, но это деталь реализации, а не гарантия."""
+    """_bg_tasks is a regular set, without lock.  CPython GIL does add/discard
+    atomic, but this is an implementation detail, not a guarantee."""
     dev = LockDevice()
 
-    # Утверждение: _bg_tasks — обычный set (не threading-protected)
-    assert isinstance(dev._bg_tasks, set), (
-        "_bg_tasks должен быть обычным set"
-    )
+    # Statement: _bg_tasks is a regular set (not threading-protected)
+    assert isinstance(dev._bg_tasks, set), "_bg_tasks should be a regular set"
 
-    # Утверждение: нет lock для защиты _bg_tasks
-    # create_task добавляет в set, add_done_callback удаляет — без lock
+    # Assertion: no lock to protect _bg_tasks
+    # create_task adds to set, add_done_callback deletes - without lock
     async def dummy():
         await asyncio.sleep(0.01)
 
     task = dev.create_task(dummy(), name="test_task")
-    assert task in dev._bg_tasks, "Задача должна быть в _bg_tasks"
+    assert task in dev._bg_tasks, "The task should be in _bg_tasks"
 
-    # Утверждение: после завершения задача удаляется из set
+    # Assertion: After completion the task is removed from the set
     await asyncio.sleep(0.05)
-    assert task not in dev._bg_tasks, (
-        "Завершённая задача должна быть удалена из _bg_tasks через callback"
-    )
+    assert (
+        task not in dev._bg_tasks
+    ), "The completed task must be removed from _bg_tasks via callback"
 
-    # НЕПРАВИЛЬНО: полагаться на потокобезопасность _bg_tasks.
-    # Если create_task вызывается из нескольких потоков одновременно,
-    # теоретически может произойти потеря элемента (хотя GIL защищает
-    # на практике в CPython).
+    # WRONG: Relying on thread safety of _bg_tasks.
+    # If create_task is called from multiple threads at the same time,
+    # element loss could theoretically occur (although the GIL protects
+    # in practice in CPython).
 
-    # ПРАВИЛЬНО: вызывать create_task только из event loop (один поток).
-    # Для межпотокового создания задач использовать
+    # CORRECT: call create_task only from the event loop (one thread).
+    # To create tasks inter-threaded, use
     # asyncio.run_coroutine_threadsafe(coro, loop).
 
 
 # =====================================================================
-# 5. Синхронные callbacks в EventBus блокируют event loop
+# 5. Synchronous callbacks in EventBus block the event loop
 # =====================================================================
 
+
 async def test_sync_callback_blocks_event_loop():
-    """Синхронный callback в EventBus выполняется напрямую — блокирует loop."""
+    """Synchronous callback in EventBus is executed directly - it blocks the loop."""
     bus = EventBus()
 
     call_order = []
 
-    # Синхронный callback с «тяжёлой» работой (имитация)
+    # Synchronous callback with “heavy” work (imitation)
     def slow_sync_callback(data):
-        # Имитация блокирующей операции
-        total = sum(range(100_000))  # ~миллисекунды, но блокирует loop
+        # Simulating a blocking operation
+        total = sum(range(100_000))  # ~milliseconds, but loop blocks
         call_order.append(f"sync_done_{total > 0}")
 
-    # Async callback для проверки порядка
+    # Async callback to check order
     async def async_callback(data):
         call_order.append("async_start")
         await asyncio.sleep(0.01)
@@ -261,36 +264,37 @@ async def test_sync_callback_blocks_event_loop():
 
     await bus.publish("test_event", {"value": 1})
 
-    # Утверждение: sync callback выполнился ДО async (priority 10 > 5)
-    # И sync блокировал loop, пока async не мог стартовать
-    assert call_order[0] == "sync_done_True", (
-        f"Sync callback (priority=10) должен выполниться первым, got: {call_order}"
-    )
+    # Statement: sync callback executed BEFORE async (priority 10 > 5)
+    # And sync blocked the loop until async could start
+    assert (
+        call_order[0] == "sync_done_True"
+    ), f"Sync callback (priority=10) must be executed first, got: {call_order}"
 
-    # Утверждение: async callback выполнился после sync
+    # Statement: async callback executed after sync
     assert "async_start" in call_order and "async_end" in call_order
 
-    # НЕПРАВИЛЬНО: использовать sync callback для I/O или долгих вычислений.
-    # Это блокирует event loop — ни одна другая корутина не выполнится.
+    # WRONG: Use sync callback for I/O or long calculations.
+    # This blocks the event loop - no other coroutine will be executed.
 
-    # ПРАВИЛЬНО: async callbacks для I/O.  Если sync работа тяжёлая —
-    # обернуть в asyncio.to_thread внутри async callback:
+    # CORRECT: async callbacks for I/O.  If sync work is hard -
+    # wrap in asyncio.to_thread inside an async callback:
     #   async def callback(data):
     #       result = await asyncio.to_thread(heavy_sync_work, data)
 
 
 # =====================================================================
-# 6. Синхронные hooks в HooksManager блокируют event loop
+# 6. Synchronous hooks in HooksManager block the event loop
 # =====================================================================
 
+
 async def test_sync_hook_blocks_event_loop():
-    """Синхронный hook в HooksManager выполняется напрямую — блокирует loop."""
+    """A synchronous hook in HooksManager is executed directly - it blocks the loop."""
     hooks = HooksManager()
 
     hook_order = []
 
     def sync_hook(*args, **kwargs):
-        # Имитация блокирующей работы
+        # Simulation of blocking operation
         total = sum(range(50_000))
         hook_order.append(f"sync_hook_{total > 0}")
 
@@ -304,80 +308,83 @@ async def test_sync_hook_blocks_event_loop():
 
     await hooks.trigger("on_device_started", "device_1")
 
-    # Утверждение: sync hook выполнился первым (priority 10)
-    assert hook_order[0].startswith("sync_hook"), (
-        f"Sync hook (priority=10) должен быть первым, got: {hook_order}"
-    )
+    # Assertion: sync hook executed first (priority 10)
+    assert hook_order[0].startswith(
+        "sync_hook"
+    ), f"Sync hook (priority=10) must be first, got: {hook_order}"
 
-    # Утверждение: async hook выполнился после sync
+    # Assertion: async hook executed after sync
     assert "async_hook_end" in hook_order
 
-    # НЕПРАВИЛЬНО: регистрировать sync hook с I/O (файл, сеть, БД).
-    # HooksManager._invoke вызывает sync callback напрямую без to_thread.
+    # WRONG: register sync hook with I/O (file, network, database).
+    # HooksManager._invoke calls sync callback directly without to_thread.
 
-    # ПРАВИЛЬНО: async hooks для I/O.  Для тяжёлых sync операций —
-    # async обёртка с to_thread.
+    # CORRECT: async hooks for I/O.  For heavy sync operations -
+    # async wrapper with to_thread.
 
 
 # =====================================================================
-# 7. gmqtt.publish — синхронный в async-методе (имитация)
+# 7. gmqtt.publish - synchronous in an async method (imitation)
 # =====================================================================
+
 
 async def test_sync_publish_in_async():
-    """node.publish вызывает gmqtt client.publish — синхронный метод.
+    """node.publish calls gmqtt client.publish - a synchronous method.
 
-    gmqtt.Client.publish() — синхронный: копирует payload и ставит в
-    внутренний буфер.  Это блокирует event loop на время копирования.
-    Для больших payload это может быть заметно.
+    gmqtt.Client.publish() - synchronous: copies payload and puts it in
+    internal buffer.  This blocks the event loop for the duration of the copy.
+    For large payloads this can be noticeable.
     """
     dev = LockDevice()
 
-    # Имитируем node с синхронным publish внутри async-обёртки
+    # Simulating node with synchronous publish inside an async wrapper
     mock_node = MagicMock()
     mock_node.device_id = "sync_pub_dev"
 
     publish_block_time = []
 
     async def fake_publish(env):
-        # gmqtt.publish синхронный — имитируем блокировку
-        # В реальности gmqtt.publish копирует payload в буфер
+        # gmqtt.publish synchronous - simulate blocking
+        # In reality, gmqtt.publish copies the payload to the buffer
         import time
+
         start = time.monotonic()
-        # Имитация копирования большого payload
+        # Simulating copying a large payload
         _ = b"x" * 100_000
         publish_block_time.append(time.monotonic() - start)
 
     mock_node.publish = fake_publish
     dev.node = mock_node
 
-    # Публикация через _safe_publish
+    # Publishing via _safe_publish
     env = Envelope.state(source="sync_pub_dev", data={"power": True})
     await dev._safe_publish(env)
 
-    # Утверждение: publish был вызван
-    assert len(publish_block_time) == 1, "publish должен быть вызван один раз"
+    # Assertion: publish has been called
+    assert len(publish_block_time) == 1, "publish must be called once"
 
-    # Утверждение: время блокировки > 0 (синхронная операция)
-    assert publish_block_time[0] >= 0, "Синхронная операция занимает время"
+    # Assertion: blocking time > 0 (synchronous operation)
+    assert publish_block_time[0] >= 0, "Synchronous operation takes time"
 
-    # НЕПРАВИЛЬНО: публиковать очень большие payload в hot-path.
-    # gmqtt.publish копирует данные синхронно — блокирует loop.
+    # WRONG: publish very large payloads to the hot-path.
+    # gmqtt.publish copies data synchronously - blocks loop.
 
-    # ПРАВИЛЬНО: для больших payload использовать отдельный таск
-    # или ограничивать размер.  gmqtt internally использует asyncio,
-    # но publish() — синхронный метод постановки в очередь.
+    # CORRECT: for large payloads use a separate task
+    # or limit the size.  gmqtt internally uses asyncio,
+    # but publish() is a synchronous queuing method.
 
 
 # =====================================================================
-# 8. get_running_loop под lock — RuntimeError без event loop
+# 8. get_running_loop under lock - RuntimeError without event loop
 # =====================================================================
+
 
 def test_get_running_loop_without_event_loop():
-    """Без event loop get_running_loop() поднимает RuntimeError.
+    """Without an event loop, get_running_loop() raises RuntimeError.
 
-    В BaseCorrelationManager._wait_for_ack это происходит ВНУТРИ
-    ``with self._lock``.  finally-блок освобождает lock, но
-    RuntimeError распространяется.
+    In BaseCorrelationManager._wait_for_ack this happens INSIDE
+    ``with self._lock``.  The finally block releases the lock, but
+    RuntimeError is propagated.
     """
     cm = BaseCorrelationManager(max_pending=10)
 
@@ -386,64 +393,65 @@ def test_get_running_loop_without_event_loop():
 
     coro = fake_coro()
 
-    # НЕПРАВИЛЬНО: вызывать _wait_for_ack из синхронного кода без loop.
-    # Это вызовет RuntimeError внутри lock.
+    # WRONG: Call _wait_for_ack from synchronous code without a loop.
+    # This will raise a RuntimeError inside the lock.
     #
-    # Мы НЕ можем напрямую вызвать ``await cm._wait_for_ack(...)`` без loop,
-    # но можем проверить, что get_running_loop поднимает RuntimeError
-    # в синхронном контексте:
+    # We can NOT directly call ``await cm._wait_for_ack(...)`` without loop,
+    # but we can check that get_running_loop raises RuntimeError
+    # in a synchronous context:
 
     try:
         asyncio.get_running_loop()
-        # Если мы здесь — loop есть (не должно быть в синхронном тесте)
-        # Этот тест должен вызываться БЕЗ event loop
+        # If we are here, there is a loop (should not be in a synchronous test)
+        # This test should be called WITHOUT an event loop
     except RuntimeError:
-        pass  # Ожидаемо: нет running loop
+        pass  # Expected: no running loop
 
-    # Закрываем корутину, чтобы избежать warning
+    # Close the coroutine to avoid warning
     coro.close()
 
-    # Утверждение: pending пуст (никакой регистрации не произошло)
+    # Statement: pending is empty (no registration has occurred)
     assert len(cm._pending) == 0
 
-    # ПРАВИЛЬНО: всегда обеспечивать event loop при работе с correlation.
-    # Для межпотокового вызова: asyncio.run_coroutine_threadsafe.
+    # CORRECT: Always provide an event loop when working with correlation.
+    # For inter-thread call: asyncio.run_coroutine_threadsafe.
 
 
 # =====================================================================
-# 9. threading.RLock против asyncio.Lock — сравнение поведения
+# 9. threading.RLock vs asyncio.Lock - comparison of behavior
 # =====================================================================
+
 
 async def test_rlock_vs_asyncio_lock():
-    """Сравнение: RLock рекурсивный (один поток), asyncio.Lock — нет.
+    """Comparison: RLock is recursive (one thread), asyncio.Lock is not.
 
-    asyncio.Lock: повторный ``await lock.acquire()`` в том же таск
-    вызывает deadlock (не рекурсивный).
-    threading.RLock: повторный ``with lock:`` в том же потоке — OK.
+    asyncio.Lock: repeat ``await lock.acquire()`` in the same task
+    Causes a deadlock (not recursive).
+    threading.RLock: repeated ``with lock:`` on the same thread - OK.
     """
     rlock = threading.RLock()
     alock = asyncio.Lock()
 
-    # RLock: рекурсивный захват в одном потоке — OK
+    # RLock: recursive lock on one thread - OK
     with rlock:
         with rlock:
-            pass  # Нет deadlock — RLock рекурсивный
+            pass  # No deadlock - RLock is recursive
 
-    # Утверждение: RLock освобождён
-    # (если бы не освободился, следующий with заблокировал бы)
+    # Statement: RLock released
+    # (if not freed, the next with would block)
 
-    # asyncio.Lock: НЕ рекурсивный
-    # НЕПРАВИЛЬНО: повторный acquire в том же таск → deadlock
+    # asyncio.Lock: NOT recursive
+    # WRONG: re-acquire in the same task → deadlock
     # async def deadlock_demo():
     #     async with alock:
     #         async with alock:  # DEADLOCK!
     #             pass
 
-    # ПРАВИЛЬНО: использовать asyncio.Lock только для неконкурентных
-    # async-секций.  Для рекурсивных вызовов — threading.RLock или
-    # реорганизация кода без повторного захвата.
+    # CORRECT: Use asyncio.Lock only for non-concurrent
+    # async sections.  For recursive calls - threading.RLock or
+    # reorganizing code without recapturing.
 
-    # Демонстрация: asyncio.Lock работает для разных тасков
+    # Demo: asyncio.Lock works for different tasks
     async def task_with_lock(name, results):
         async with alock:
             results.append(f"{name}_start")
@@ -456,43 +464,44 @@ async def test_rlock_vs_asyncio_lock():
         task_with_lock("B", results),
     )
 
-    # Утверждение: таски выполнились последовательно (lock сериализует)
-    # A_start ... A_end ... B_start ... B_end (или B сначала)
-    assert results[0].endswith("_start"), f"Первый должен быть start: {results}"
-    assert results[1].endswith("_end"), f"Второй должен быть end: {results}"
-    assert results[2].endswith("_start"), f"Третий должен быть start: {results}"
-    assert results[3].endswith("_end"), f"Четвёртый должен быть end: {results}"
+    # Assertion: tasks were executed sequentially (lock serializes)
+    # A_start ... A_end ... B_start ... B_end (or B first)
+    assert results[0].endswith("_start"), f"The first one should be start: {results}"
+    assert results[1].endswith("_end"), f"The second one should be end: {results}"
+    assert results[2].endswith("_start"), f"The third one should be start: {results}"
+    assert results[3].endswith("_end"), f"The fourth should be end: {results}"
 
 
 # =====================================================================
-# 10. ПРАВИЛЬНЫЙ способ: offload синхронной работы в to_thread
+# 10. CORRECT way: offload synchronous work in to_thread
 # =====================================================================
+
 
 async def test_right_way_offload_sync_work():
-    """ПРАВИЛЬНО: тяжёлые синхронные операции — в to_thread.
+    """CORRECT: heavy synchronous operations are in to_thread.
 
-    Вместо блокировки event loop синхронным callback, обернуть в
-    asyncio.to_thread — операция выполнится в потоке, loop свободен.
+    Instead of blocking the event loop with a synchronous callback, wrap it in
+    asyncio.to_thread - the operation will be performed in a thread, the loop is free.
     """
     bus = EventBus()
 
     loop_was_free = []
 
     def heavy_sync_work(data):
-        # Имитация тяжёлой работы
+        # Simulating hard work
         total = sum(range(500_000))
         return total
 
-    # НЕПРАВИЛЬНО: sync callback блокирует loop
+    # WRONG: sync callback blocks loop
     def blocking_callback(data):
         heavy_sync_work(data)
 
-    # ПРАВИЛЬНО: async callback с to_thread
+    # CORRECT: async callback with to_thread
     async def non_blocking_callback(data):
         result = await asyncio.to_thread(heavy_sync_work, data)
         loop_was_free.append(result)
 
-    # Параллельная задача для проверки, что loop свободен
+    # Parallel task to check that loop is free
     async def heartbeat():
         for i in range(5):
             loop_was_free.append(f"tick_{i}")
@@ -500,74 +509,83 @@ async def test_right_way_offload_sync_work():
 
     bus.subscribe("work_event", non_blocking_callback)
 
-    # Запускаем heartbeat и publish параллельно
+    # Running heartbeat and publish in parallel
     await asyncio.gather(
         heartbeat(),
         bus.publish("work_event", {"value": 1}),
     )
 
-    # Утверждение: heartbeat тики были во время работы callback
-    # (loop не был заблокирован, потому что to_thread освободил его)
+    # Statement: heartbeat ticks occurred while the callback was running
+    # (loop was not blocked because to_thread freed it)
     tick_count = sum(
         1 for item in loop_was_free if isinstance(item, str) and item.startswith("tick_")
     )
-    assert tick_count > 0, (
-        "Heartbeat должен работать во время to_thread — loop свободен"
-    )
+    assert tick_count > 0, "Heartbeat should be running during to_thread - loop is free"
 
-    # Утверждение: результат тяжёлой работы получен
+    # Affirmation: The result of hard work has been achieved.
     work_results = [item for item in loop_was_free if isinstance(item, int)]
-    assert len(work_results) == 1, "Тяжёлая работа должна выполниться один раз"
+    assert len(work_results) == 1, "Hard work must be done once"
 
 
 # =====================================================================
-# 11. PriorityRegistry тоже использует threading.RLock
+# 11. PriorityRegistry also uses threading.RLock
 # =====================================================================
+
 
 async def test_priority_registry_uses_rlock():
-    """PriorityRegistry (основа EventBus и HooksManager) — threading.RLock."""
+    """PriorityRegistry (the basis of EventBus and HooksManager) - threading.RLock."""
     from kamio.core.subscription import PriorityRegistry
 
     reg = PriorityRegistry()
 
-    # Утверждение: _lock — threading.RLock
-    assert isinstance(reg._lock, type(threading.RLock())), (
-        "PriorityRegistry._lock должен быть threading.RLock"
-    )
+    # Statement: _lock - threading.RLock
+    assert isinstance(
+        reg._lock, type(threading.RLock())
+    ), "PriorityRegistry._lock must be threading.RLock"
 
-    # Утверждение: можно рекурсивно захватывать
+    # Claim: You can capture recursively
     with reg._lock:
         reg.add("event1", "cb1", priority=0)
         with reg._lock:
             reg.add("event1", "cb2", priority=1)
 
     items = reg.list("event1")
-    assert len(items) == 2, "Оба элемента должны быть зарегистрированы"
-    # priority=1 первым (descending order)
-    assert items[0] == "cb2", "Higher priority должен быть первым"
+    assert len(items) == 2, "Both elements must be registered"
+    # priority=1 first (descending order)
+    assert items[0] == "cb2", "Higher priority should be first"
 
 
 # =====================================================================
-# Главная функция
+# Main function
 # =====================================================================
+
 
 async def main():
     print("=" * 70)
-    print("18 — Threading vs Async: потоки против асинхронности")
+    print("18 - Threading vs Async: threads versus asynchrony")
     print("=" * 70)
 
     tests = [
-        ("1. Кэш эха lock-free (OrderedDict) при записи состояния", test_threading_lock_in_async),
-        ("2. threading.RLock в StateManager (рекурсивный)", test_state_manager_rlock),
-        ("3. Correlation без lock + get_running_loop", test_correlation_lock_and_get_running_loop),
-        ("4. _bg_tasks set НЕ потокобезопасен", test_bg_tasks_not_thread_safe),
-        ("5. Синхронные callbacks в EventBus блокируют loop", test_sync_callback_blocks_event_loop),
-        ("6. Синхронные hooks в HooksManager блокируют loop", test_sync_hook_blocks_event_loop),
-        ("7. gmqtt.publish — синхронный в async-методе", test_sync_publish_in_async),
-        ("8. get_running_loop без event loop → RuntimeError", test_get_running_loop_without_event_loop),
-        ("9. threading.RLock vs asyncio.Lock — сравнение", test_rlock_vs_asyncio_lock),
-        ("10. ПРАВИЛЬНО: offload синхронной работы в to_thread", test_right_way_offload_sync_work),
-        ("11. PriorityRegistry использует threading.RLock", test_priority_registry_uses_rlock),
+        ("1. Echo cache lock-free (OrderedDict) when writing state", test_threading_lock_in_async),
+        ("2. threading.RLock in StateManager (recursive)", test_state_manager_rlock),
+        (
+            "3. Correlation without lock + get_running_loop",
+            test_correlation_lock_and_get_running_loop,
+        ),
+        ("4. _bg_tasks set is NOT thread safe", test_bg_tasks_not_thread_safe),
+        (
+            "5. Synchronous callbacks in EventBus block the loop",
+            test_sync_callback_blocks_event_loop,
+        ),
+        ("6. Synchronous hooks in HooksManager block loop", test_sync_hook_blocks_event_loop),
+        ("7. gmqtt.publish - synchronous in an async method", test_sync_publish_in_async),
+        (
+            "8. get_running_loop without event loop → RuntimeError",
+            test_get_running_loop_without_event_loop,
+        ),
+        ("9. threading.RLock vs asyncio.Lock - comparison", test_rlock_vs_asyncio_lock),
+        ("10. CORRECT: offload synchronous work in to_thread", test_right_way_offload_sync_work),
+        ("11. PriorityRegistry uses threading.RLock", test_priority_registry_uses_rlock),
     ]
 
     passed = 0
@@ -584,13 +602,14 @@ async def main():
         except Exception as e:
             print(f"  [FAIL] {name}: {e}")
             import traceback
+
             traceback.print_exc()
             failed += 1
 
     print("-" * 70)
-    print(f"Итого: {passed} прошло, {failed} провалено")
+    print(f"Total: {passed} passed, {failed} failed")
     if failed == 0:
-        print("Все тесты прошли успешно!")
+        print("All tests passed successfully!")
 
 
 if __name__ == "__main__":

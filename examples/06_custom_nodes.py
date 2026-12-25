@@ -1,24 +1,24 @@
 """
-06 — Кастомные MQTT-узлы
+06 — Custom MQTT nodes
 =========================
 
-Демонстрирует создание пользовательских MQTT-узлов (CustomNode) для
-обработки сообщений на произвольных топиках, не привязанных к
-устройствам kamio.
+Demonstrates creating custom MQTT nodes (CustomNode) for
+processing messages on arbitrary topics not tied to
+kamio devices.
 
-Запуск (требуется MQTT-брокер на localhost:1883)::
+Run (requires MQTT broker on localhost:1883)::
 
     python examples/06_custom_nodes.py
 
-Что демонстрирует:
-    - CustomNode subclass с start(), stop(), handle_message()
-    - subscribe() — подписка на топик относительно topic_prefix
-    - subscribe_absolute() — подписка на абсолютный топик
-    - publish() и publish_absolute() — публикация сообщений
+What it demonstrates:
+    - CustomNode subclass with start(), stop(), handle_message()
+    - subscribe() — subscription to a topic relative to topic_prefix
+    - subscribe_absolute() — subscription to an absolute topic
+    - publish() and publish_absolute() - publishing messages
     - register_custom_node / unregister_custom_node
-    - Мост (bridge): пересылка сообщений между топиками
-    - Логгер входящих сообщений
-    - Преобразователь формата JSON → простой текст
+    - Bridge: forwarding messages between topics
+    - Incoming message logger
+    - JSON to plain text converter
 """
 
 from __future__ import annotations
@@ -40,78 +40,78 @@ logger = logging.getLogger("custom_nodes_demo")
 
 
 # =====================================================================
-# Пример 1: Логгер сообщений
+# Example 1: Message Logger
 # =====================================================================
 
 
 class MessageLoggerNode(CustomNode):
     """
-    Простой узел, который подписывается на топик и логирует
-    все входящие сообщения.
+    A simple node that subscribes to a topic and logs
+    all incoming messages.
 
-    Демонстрирует:
-        - Минимальная реализация CustomNode (start, stop, handle_message)
-        - subscribe() — подписка относительно topic_prefix
-        - Логирование payload
+    Demonstrates:
+        - Minimal implementation of CustomNode (start, stop, handle_message)
+        - subscribe() — subscription relative to topic_prefix
+        - Payload logging
     """
 
     def __init__(self, mqtt_client, topic_prefix: str) -> None:
         super().__init__(mqtt_client, topic_prefix)
 
     async def start(self) -> None:
-        """Вызывается при старте узла. Здесь оформляем подписки.
+        """Called when the node starts. Subscribe here.
 
-        subscribe("data/#") подпишется на "<topic_prefix>/data/#",
-        то есть на все вложенные топики.
+        subscribe("data/#") will subscribe to "<topic_prefix>/data/#",
+        that is, for all nested topics.
         """
-        # Подписываемся на все сообщения внутри нашего префикса
+        # Subscribe to all messages within our prefix
         self.subscribe("#", qos=1)
         self._is_running = True
-        self.logger.info(f"MessageLoggerNode запущен, слушает '{self.topic_prefix}/#'")
+        self.logger.info(f"MessageLoggerNode is running, listening to '{self.topic_prefix}/#'")
 
     async def stop(self) -> None:
-        """Вызывается при остановке узла.
+        """Called when the node is stopped.
 
-        Базовый класс CustomNode.stop() автоматически отписывается
-        от всех топиков, зарегистрированных через subscribe().
-        Вызываем super().stop() для очистки.
+        Base class CustomNode.stop() automatically unsubscribes
+        from all topics registered via subscribe().
+        Call super().stop() for cleanup.
         """
         await super().stop()
-        self.logger.info("MessageLoggerNode остановлен")
+        self.logger.info("MessageLoggerNode stopped")
 
     async def handle_message(self, topic: str, payload: bytes) -> None:
-        """Вызывается для каждого сообщения, топик которого начинается
-        с topic_prefix.
+        """Called for each message whose topic begins
+        with topic_prefix.
 
         Args:
-            topic: Полный MQTT-топик.
-            payload: Сырые байты сообщения.
+            topic: Complete MQTT topic.
+            payload: Raw bytes of the message.
         """
-        # Декодируем payload для логирования
+        # Decoding payload for logging
         try:
             text = payload.decode("utf-8")
         except UnicodeDecodeError:
             text = repr(payload)
 
-        self.logger.info(f"📨 [логгер] {topic}: {text}")
+        self.logger.info(f"📨 [logger] {topic}: {text}")
 
 
 # =====================================================================
-# Пример 2: Мост (bridge) — пересылка сообщений между топиками
+# Example 2: Bridge - forwarding messages between topics
 # =====================================================================
 
 
 class TopicBridgeNode(CustomNode):
     """
-    Узел-мост: пересылает сообщения из одного топика в другой.
+    Bridge node: forwards messages from one topic to another.
 
-    Слушает входящие сообщения на source_prefix и публикует их
-    в target_prefix, сохраняя или преобразуя payload.
+    Listens to incoming messages on source_prefix and publishes them
+    to target_prefix, saving or converting payload.
 
-    Демонстрирует:
-        - subscribe_absolute() — подписка на абсолютный топик
-        - publish_absolute() — публикация в абсолютный топик
-        - Пересылка сообщений между разными ветками MQTT
+    Demonstrates:
+        - subscribe_absolute() — subscription to an absolute topic
+        - publish_absolute() - publication to an absolute topic
+        - Forwarding messages between different MQTT branches
     """
 
     def __init__(
@@ -123,55 +123,55 @@ class TopicBridgeNode(CustomNode):
     ) -> None:
         """
         Args:
-            mqtt_client:   gmqtt.Client для MQTT-коммуникации.
-            topic_prefix:  Префикс узла (используется для matches()).
-            source_topic:  Абсолютный топик для подписки (откуда брать).
-            target_topic:  Абсолютный топик для публикации (куда отправлять).
+            mqtt_client: gmqtt.Client for MQTT communication.
+            topic_prefix: Node prefix (used for matches()).
+            source_topic: Absolute topic to subscribe to (where to get it from).
+            target_topic: Absolute topic to publish (where to post).
         """
         super().__init__(mqtt_client, topic_prefix)
         self._source_topic = source_topic
         self._target_topic = target_topic
 
     async def start(self) -> None:
-        """Подписываемся на абсолютный топик-источник."""
-        # subscribe_absolute() подписывается на топик БЕЗ добавления
-        # topic_prefix. Это позволяет слушать топики вне пространства
-        # имён узла (например, чужие устройства).
+        """Subscribe to the absolute source topic."""
+        # subscribe_absolute() subscribes to a topic WITHOUT adding
+        # topic_prefix. This allows you to listen to topics outside the space
+        # host names (for example, other people's devices).
         self.subscribe_absolute(self._source_topic, qos=1)
         self._is_running = True
-        self.logger.info(f"TopicBridgeNode запущен: {self._source_topic} → {self._target_topic}")
+        self.logger.info(f"TopicBridgeNode started: {self._source_topic} → {self._target_topic}")
 
     async def stop(self) -> None:
-        """Останавливаем узел и очищаем подписки."""
+        """Stop the node and clear subscriptions."""
         await super().stop()
-        self.logger.info("TopicBridgeNode остановлен")
+        self.logger.info("TopicBridgeNode stopped")
 
     async def handle_message(self, topic: str, payload: bytes) -> None:
-        """Пересылаем сообщение из source в target.
+        """We forward the message from source to target.
 
-        Топик-источник совпадает с self._source_topic, на который
-        мы подписались через subscribe_absolute().
+        The source topic matches self._source_topic, to which
+        we subscribed via subscribe_absolute().
         """
-        # Публикуем в целевой топик через publish_absolute().
-        # publish_absolute() публикует БЕЗ добавления topic_prefix.
+        # We publish to the target topic using publish_absolute().
+        # publish_absolute() publishes WITHOUT adding topic_prefix.
         self.publish_absolute(self._target_topic, payload, qos=1)
-        self.logger.info(f"🌉 [мост] {topic} → {self._target_topic} " f"({len(payload)} байт)")
+        self.logger.info(f"🌉 [bridge] {topic} → {self._target_topic} " f"({len(payload)} bytes)")
 
 
 # =====================================================================
-# Пример 3: Преобразователь JSON → текст
+# Example 3: JSON → text converter
 # =====================================================================
 
 
 class JsonToTextNode(CustomNode):
     """
-    Узел-преобразователь: принимает JSON-сообщения и публикует
-    человекочитаемый текст в другой топик.
+    Resolver node: accepts JSON messages and publishes
+    human-readable text in another topic.
 
-    Демонстрирует:
-        - subscribe() с wildcard-топиком
-        - publish() — публикация относительно topic_prefix
-        - Обработка и преобразование payload
+    Demonstrates:
+        - subscribe() with wildcard topic
+        - publish() — publication relative to topic_prefix
+        - Payload processing and conversion
     """
 
     def __init__(self, mqtt_client, topic_prefix: str, output_subtopic: str = "text") -> None:
@@ -179,36 +179,36 @@ class JsonToTextNode(CustomNode):
         self._output_subtopic = output_subtopic
 
     async def start(self) -> None:
-        """Подписываемся на входные JSON-данные."""
+        """Subscribe to JSON input data."""
         # subscribe("json/#") → "<prefix>/json/#"
         self.subscribe("json/#", qos=1)
         self._is_running = True
         self.logger.info(
-            f"JsonToTextNode запущен, слушает '{self.topic_prefix}/json/#', "
-            f"публикует в '{self.topic_prefix}/{self._output_subtopic}/#'"
+            f"JsonToTextNode is running, listening to '{self.topic_prefix}/json/#', "
+            f"publishes in '{self.topic_prefix}/{self._output_subtopic}/#'"
         )
 
     async def stop(self) -> None:
-        """Останавливаем узел."""
+        """Stop the node."""
         await super().stop()
-        self.logger.info("JsonToTextNode остановлен")
+        self.logger.info("JsonToTextNode stopped")
 
     async def handle_message(self, topic: str, payload: bytes) -> None:
-        """Разбираем JSON и публикуем текстовое представление.
+        """We parse the JSON and publish the text representation.
 
-        Если payload не является валидным JSON, публикуем сообщение
-        об ошибке.
+        If payload is not valid JSON, publish a message
+        about the error.
         """
         try:
             data = json.loads(payload)
         except (json.JSONDecodeError, UnicodeDecodeError) as e:
-            # Публикуем ошибку в выходной топик
+            # We publish the error in the output topic
             error_msg = f"ERROR: invalid JSON — {e}"
             self.publish(self._output_subtopic, error_msg, qos=1)
-            self.logger.warning(f"⚠️ [json→text] Ошибка разбора: {e}")
+            self.logger.warning(f"⚠️ [json→text] Parse error: {e}")
             return
 
-        # Преобразуем JSON в человекочитаемый текст
+        # Convert JSON to human readable text
         lines = []
         if isinstance(data, dict):
             for key, value in data.items():
@@ -218,30 +218,30 @@ class JsonToTextNode(CustomNode):
 
         text_output = "\n".join(lines)
 
-        # Извлекаем последнюю часть топика для построения выходного топика
-        # Например, "prefix/json/sensor1" → "prefix/text/sensor1"
+        # Extracting the last part of the topic to build the output topic
+        # For example, "prefix/json/sensor1" → "prefix/text/sensor1"
         subtopic_part = topic.replace(f"{self.topic_prefix}/json/", "")
         output_topic = f"{self._output_subtopic}/{subtopic_part}"
 
-        # publish() добавляет topic_prefix автоматически:
+        # publish() adds topic_prefix automatically:
         # publish("text/sensor1") → "<prefix>/text/sensor1"
         self.publish(output_topic, text_output, qos=1)
-        self.logger.info(f"📝 [json→text] {topic} → текст ({len(lines)} строк)")
+        self.logger.info(f"📝 [json→text] {topic} → text ({len(lines)} lines)")
 
 
 # =====================================================================
-# Пример 4: Счётчик сообщений с периодической публикацией статистики
+# Example 4: Message counter with periodic publication of statistics
 # =====================================================================
 
 
 class MessageCounterNode(CustomNode):
     """
-    Узел, который считает сообщения и периодически публикует статистику.
+    A node that counts messages and periodically publishes statistics.
 
-    Демонстрирует:
-        - Накопление состояния в узле
-        - Периодическая публикация через asyncio-задачу
-        - publish() для отправки результатов
+    Demonstrates:
+        - Accumulation of state in the node
+        - Periodic publishing via asyncio task
+        - publish() to send results
     """
 
     def __init__(self, mqtt_client, topic_prefix: str, stats_interval: float = 5.0) -> None:
@@ -251,16 +251,16 @@ class MessageCounterNode(CustomNode):
         self._stats_task: Optional[asyncio.Task] = None
 
     async def start(self) -> None:
-        """Подписываемся на сообщения и запускаем задачу статистики."""
+        """Subscribe to messages and run the statistics task."""
         self.subscribe("input/#", qos=0)
         self._is_running = True
 
-        # Запускаем периодическую публикацию статистики
+        # Start periodic publication of statistics
         self._stats_task = asyncio.create_task(self._publish_stats())
-        self.logger.info(f"MessageCounterNode запущен, статистика каждые {self._stats_interval}с")
+        self.logger.info(f"MessageCounterNode is running, statistics every {self._stats_interval}s")
 
     async def stop(self) -> None:
-        """Останавливаем задачу статистики и очищаем подписки."""
+        """Stop the statistics task and clear subscriptions."""
         if self._stats_task and not self._stats_task.done():
             self._stats_task.cancel()
             try:
@@ -268,15 +268,15 @@ class MessageCounterNode(CustomNode):
             except asyncio.CancelledError:
                 pass
         await super().stop()
-        self.logger.info(f"MessageCounterNode остановлен (всего сообщений: {self._count})")
+        self.logger.info(f"MessageCounterNode stopped (total messages: {self._count})")
 
     async def handle_message(self, topic: str, payload: bytes) -> None:
-        """Увеличиваем счётчик при каждом сообщении."""
+        """We increase the counter with each message."""
         self._count += 1
-        self.logger.debug(f"🔢 [счётчик] Сообщение #{self._count} на {topic}")
+        self.logger.debug(f"🔢 [counter] Message #{self._count} to {topic}")
 
     async def _publish_stats(self) -> None:
-        """Периодически публикуем статистику в топик 'stats'."""
+        """We periodically publish statistics in the 'stats' topic."""
         try:
             while self._is_running:
                 await asyncio.sleep(self._stats_interval)
@@ -284,38 +284,38 @@ class MessageCounterNode(CustomNode):
                     "total_messages": self._count,
                     "topic_prefix": self.topic_prefix,
                 }
-                # publish() публикует относительно topic_prefix:
+                # publish() publishes relative to topic_prefix:
                 # publish("stats", ...) → "<prefix>/stats"
                 self.publish("stats", json.dumps(stats), qos=1)
-                self.logger.info(f"📊 [счётчик] Статистика: {stats}")
+                self.logger.info(f"📊 [counter] Statistics: {stats}")
         except asyncio.CancelledError:
-            self.logger.debug("Stats task отменена")
+            self.logger.debug("Stats task canceled")
             raise
 
 
 # =====================================================================
-# Основная функция
+# Main function
 # =====================================================================
 
 
 async def main():
-    logger.info("=== Демонстрация кастомных MQTT-узлов kamio ===\n")
+    logger.info("=== Demonstration of kamio custom MQTT nodes ===\n")
 
-    # --- Демонстрация matches() без MQTT-брокера ---
+    # --- Demonstration of matches() without MQTT broker ---
     demo_matches_logic()
 
     app = KamioApp(mqtt_broker="mqtt://localhost:1883", client_id="custom_nodes_demo")
 
-    # --- Создаём узлы ---
-    # Передаём app.mqtt_client в конструктор каждого узла.
+    # --- Create nodes ---
+    # We pass app.mqtt_client to the constructor of each node.
 
-    # 1. Логгер сообщений — слушает всё в "sensors/#"
+    # 1. Message logger - listens to everything in "sensors/#"
     logger_node = MessageLoggerNode(
         mqtt_client=app.mqtt_client,
         topic_prefix="sensors",
     )
 
-    # 2. Мост — пересылает из "raw/data" в "processed/data"
+    # 2. Bridge - sends from "raw/data" to "processed/data"
     bridge_node = TopicBridgeNode(
         mqtt_client=app.mqtt_client,
         topic_prefix="bridge",
@@ -323,42 +323,42 @@ async def main():
         target_topic="processed/data",
     )
 
-    # 3. JSON → текст — преобразует JSON в читаемый текст
+    # 3. JSON → text - converts JSON into readable text
     json_node = JsonToTextNode(
         mqtt_client=app.mqtt_client,
         topic_prefix="converter",
     )
 
-    # 4. Счётчик сообщений — считает и публикует статистику
+    # 4. Message counter - counts and publishes statistics
     counter_node = MessageCounterNode(
         mqtt_client=app.mqtt_client,
         topic_prefix="counter",
         stats_interval=5.0,
     )
 
-    # 5. AsyncPublisher — демонстрация publish_async()
+    # 5. AsyncPublisher - publish_async() demo
     async_publisher_node = AsyncPublisherNode(
         mqtt_client=app.mqtt_client,
         topic_prefix="async_pub",
     )
 
-    # 6. LifecycleAwareNode — демонстрация on_connect/on_disconnect
+    # 6. LifecycleAwareNode - on_connect/on_disconnect demo
     lifecycle_node = LifecycleAwareNode(
         mqtt_client=app.mqtt_client,
         topic_prefix="lifecycle",
     )
 
-    # 7. HeartbeatNode — демонстрация фоновой задачи в узле
+    # 7. HeartbeatNode - demonstration of a background task in a node
     heartbeat_node = HeartbeatNode(
         mqtt_client=app.mqtt_client,
         topic_prefix="heartbeat",
         interval=2.0,
     )
 
-    # --- Регистрируем узлы ---
-    # register_custom_node добавляет узел в менеджер.
-    # Если приложение уже запущено, узел стартует немедленно.
-    # Если нет — узел стартует при вызове app.start().
+    # --- Registering nodes ---
+    # register_custom_node adds a node to the manager.
+    # If the application is already running, the node starts immediately.
+    # If not, the node starts when app.start() is called.
     app.register_custom_node("logger", logger_node)
     app.register_custom_node("bridge", bridge_node)
     app.register_custom_node("json_converter", json_node)
@@ -367,96 +367,96 @@ async def main():
     app.register_custom_node("lifecycle", lifecycle_node)
     app.register_custom_node("heartbeat", heartbeat_node)
 
-    logger.info(f"Зарегистрированные узлы: {app.list_custom_nodes()}")
+    logger.info(f"Registered nodes: {app.list_custom_nodes()}")
 
-    # --- Запускаем приложение ---
-    # app.start() вызовет start() у всех зарегистрированных узлов.
+    # --- Start the application ---
+    # app.start() will call start() on all registered nodes.
     await app.start()
 
-    # --- Демонстрация: отправляем тестовые сообщения ---
-    logger.info("\n--- Тест 1: логгер сообщений ---")
-    # Публикуем напрямую через MQTT-клиент (имитируем внешнее устройство)
+    # --- Demo: sending test messages ---
+    logger.info("\n--- Test 1: message logger ---")
+    # We publish directly through an MQTT client (simulate an external device)
     app.mqtt_client.publish("sensors/temperature", b"23.5", qos=1)
     app.mqtt_client.publish("sensors/humidity", b"48.0", qos=1)
     await asyncio.sleep(1.0)
 
-    logger.info("\n--- Тест 2: мост между топиками ---")
-    # Отправляем в raw/data — мост должен переслать в processed/data
+    logger.info("\n--- Test 2: bridge between topics ---")
+    # Send to raw/data - the bridge should send to processed/data
     app.mqtt_client.publish("raw/data", b"hello_from_bridge", qos=1)
     await asyncio.sleep(1.0)
 
-    logger.info("\n--- Тест 3: JSON → текст ---")
-    # Отправляем JSON в converter/json/sensor1
+    logger.info("\n--- Test 3: JSON → text ---")
+    # Sending JSON to converter/json/sensor1
     json_payload = json.dumps({"temperature": 22.5, "humidity": 45, "pressure": 1013}).encode()
     app.mqtt_client.publish("converter/json/sensor1", json_payload, qos=1)
     await asyncio.sleep(1.0)
 
-    # Отправляем невалидный JSON для демонстрации обработки ошибок
+    # Sending invalid JSON to demonstrate error handling
     app.mqtt_client.publish("converter/json/sensor2", b"not a json", qos=1)
     await asyncio.sleep(1.0)
 
-    logger.info("\n--- Тест 4: счётчик сообщений ---")
-    # Отправляем несколько сообщений в counter/input/*
+    logger.info("\n--- Test 4: message counter ---")
+    # Send several messages to counter/input/*
     for i in range(5):
         app.mqtt_client.publish(f"counter/input/msg{i}", f"message_{i}".encode(), qos=0)
     await asyncio.sleep(0.5)
 
-    # Ждём публикации статистики (интервал 5 сек)
-    logger.info("Ожидание статистики счётчика (6 сек)...")
+    # We are waiting for the statistics to be published (interval 5 seconds)
+    logger.info("Waiting for counter statistics (6 sec)...")
     await asyncio.sleep(6)
 
-    logger.info("\n--- Тест 5: publish_async (неблокирующая публикация) ---")
-    # Отправляем триггер в async_pub/trigger — узел ответит через publish_async
+    logger.info("\n--- Test 5: publish_async (non-blocking publishing) ---")
+    # Send the trigger to async_pub/trigger - the node will respond via publish_async
     app.mqtt_client.publish("async_pub/trigger", b"test_async", qos=1)
     await asyncio.sleep(1.0)
 
-    logger.info("\n--- Тест 6: lifecycle hooks (on_connect уже сработал) ---")
+    logger.info("\n--- Test 6: lifecycle hooks (on_connect already worked) ---")
     lifecycle = app.get_custom_node("lifecycle")
     if lifecycle:
         logger.info(
             f"LifecycleAwareNode: connects={lifecycle._connect_count}, disconnects={lifecycle._disconnect_count}"
         )
 
-    logger.info("\n--- Тест 7: heartbeat (фоновая задача) ---")
+    logger.info("\n--- Test 7: heartbeat (background task) ---")
     heartbeat = app.get_custom_node("heartbeat")
     if heartbeat:
-        logger.info(f"HeartbeatNode: beat_count={heartbeat._beat_count} (публикует каждые 2s)")
+        logger.info(f"HeartbeatNode: beat_count={heartbeat._beat_count} (publishes every 2s)")
     await asyncio.sleep(3)
     if heartbeat:
-        logger.info(f"HeartbeatNode после ожидания: beat_count={heartbeat._beat_count}")
+        logger.info(f"HeartbeatNode after waiting: beat_count={heartbeat._beat_count}")
 
-    # --- Демонстрация: доступ к узлу по имени ---
-    logger.info("\n--- Доступ к узлам ---")
+    # --- Demo: accessing a node by name ---
+    logger.info("\n--- Access to nodes ---")
     node = app.get_custom_node("logger")
     if node:
-        logger.info(f"Узел 'logger': {node}")
+        logger.info(f"'logger' node: {node}")
 
-    # --- Демонстрация: unregister_custom_node ---
-    logger.info("\n--- Удаление узла 'json_converter' ---")
+    # --- Demo: unregister_custom_node ---
+    logger.info("\n--- Removing the 'json_converter' node ---")
     app.unregister_custom_node("json_converter")
-    logger.info(f"Оставшиеся узлы: {app.list_custom_nodes()}")
+    logger.info(f"Remaining nodes: {app.list_custom_nodes()}")
 
-    # --- Останавливаем ---
-    logger.info("\n--- Завершение ---")
+    # --- Stop ---
+    logger.info("\n--- Completion ---")
     await app.stop()
-    logger.info("Демонстрация завершена")
+    logger.info("Demo complete")
 
 
 # =====================================================================
-# Демонстрация: publish_async (non-blocking)
+# Demo: publish_async (non-blocking)
 # =====================================================================
 
 
 class AsyncPublisherNode(CustomNode):
-    """Узел, демонстрирующий publish_async() — неблокирующую публикацию.
+    """Node demonstrating publish_async() - non-blocking publishing.
 
-    publish_async() использует asyncio.to_thread() для вызова
-    mqtt_client.publish() в отдельном потоке. Это полезно, когда
-    публикация может заблокировать event loop (например, при большом
-    payload или медленном брокере).
+    publish_async() uses asyncio.to_thread() to call
+    mqtt_client.publish() in a separate thread. This is useful when
+    publication may block the event loop (for example, with a large
+    payload or slow broker).
 
-    В отличие от publish() (синхронный вызов mqtt_client.publish),
-    publish_async() не блокирует текущий корутин.
+    Unlike publish() (synchronous call to mqtt_client.publish),
+    publish_async() does not block the current coroutine.
     """
 
     def __init__(self, mqtt_client, topic_prefix: str) -> None:
@@ -466,43 +466,45 @@ class AsyncPublisherNode(CustomNode):
     async def start(self) -> None:
         self.subscribe("trigger", qos=1)
         self._is_running = True
-        self.logger.info(f"AsyncPublisherNode запущен, слушает '{self.topic_prefix}/trigger'")
+        self.logger.info(
+            f"AsyncPublisherNode is running, listening to '{self.topic_prefix}/trigger'"
+        )
 
     async def stop(self) -> None:
         await super().stop()
-        self.logger.info("AsyncPublisherNode остановлен")
+        self.logger.info("AsyncPublisherNode stopped")
 
     async def handle_message(self, topic: str, payload: bytes) -> None:
-        """При получении триггера — публикуем ответ через publish_async."""
+        """When we receive a trigger, we publish the response via publish_async."""
         self._publish_count += 1
         response = (
             f"async_response_{self._publish_count}: {payload.decode('utf-8', errors='replace')}"
         )
 
-        # publish_async — неблокирующая публикация (через asyncio.to_thread)
+        # publish_async - non-blocking publishing (via asyncio.to_thread)
         await self.publish_async("response", response, qos=1)
-        self.logger.info(f"📤 [async publish] Опубликовано: {response}")
+        self.logger.info(f"📤 [async publish] Published by: {response}")
 
-        # Для сравнения: синхронный publish() (может блокировать event loop)
+        # For comparison: synchronous publish() (may block event loop)
         # self.publish("response_sync", response, qos=1)
 
 
 # =====================================================================
-# Демонстрация: on_connect / on_disconnect hooks
+# Demo: on_connect / on_disconnect hooks
 # =====================================================================
 
 
 class LifecycleAwareNode(CustomNode):
-    """Узел с реализованными on_connect() и on_disconnect() хуками.
+    """A node with implemented on_connect() and on_disconnect() hooks.
 
-    CustomNode предоставляет два опциональных хука:
-    - on_connect(): вызывается после установления MQTT-соединения с брокером
-    - on_disconnect(): вызывается после разрыва MQTT-соединения
+    CustomNode provides two optional hooks:
+    - on_connect(): called after establishing an MQTT connection with the broker
+    - on_disconnect(): called after MQTT connection is disconnected
 
-    Эти хуки полезны для:
-    - Восстановления подписок после реконнекта
-    - Очистки кэша при отключении
-    - Уведомления внешних систем о состоянии соединения
+    These hooks are useful for:
+    - Restoring subscriptions after reconnection
+    - Cleanup cache when disconnected
+    - Notifications to external systems about connection state
     """
 
     def __init__(self, mqtt_client, topic_prefix: str) -> None:
@@ -513,29 +515,29 @@ class LifecycleAwareNode(CustomNode):
     async def start(self) -> None:
         self.subscribe("data", qos=1)
         self._is_running = True
-        self.logger.info(f"LifecycleAwareNode запущен, слушает '{self.topic_prefix}/data'")
+        self.logger.info(f"LifecycleAwareNode is running, listening to '{self.topic_prefix}/data'")
 
     async def stop(self) -> None:
         await super().stop()
-        self.logger.info("LifecycleAwareNode остановлен")
+        self.logger.info("LifecycleAwareNode stopped")
 
     async def on_connect(self) -> None:
-        """Вызывается после подключения к MQTT-брокеру."""
+        """Called after connecting to the MQTT broker."""
         self._connect_count += 1
         self.logger.info(
-            f"🔗 [on_connect] MQTT-соединение установлено "
-            f"(всего подключений: {self._connect_count})"
+            f"🔗 [on_connect] MQTT connection established "
+            f"(total connections: {self._connect_count})"
         )
-        # Здесь можно восстановить подписки или отправить статус "online"
+        # Here you can restore subscriptions or send "online" status
 
     async def on_disconnect(self) -> None:
-        """Вызывается после отключения от MQTT-брокера."""
+        """Called after disconnecting from the MQTT broker."""
         self._disconnect_count += 1
         self.logger.info(
-            f"🔌 [on_disconnect] MQTT-соединение разорвано "
-            f"(всего отключений: {self._disconnect_count})"
+            f"🔌 [on_disconnect] MQTT connection disconnected "
+            f"(total outages: {self._disconnect_count})"
         )
-        # Здесь можно очистить кэш или отправить статус "offline"
+        # Here you can cleanup the cache or send the "offline" status
 
     async def handle_message(self, topic: str, payload: bytes) -> None:
         text = payload.decode("utf-8", errors="replace")
@@ -543,18 +545,18 @@ class LifecycleAwareNode(CustomNode):
 
 
 # =====================================================================
-# Демонстрация: node с фоновыми задачами (create_task)
+# Demo: node with background tasks (create_task)
 # =====================================================================
 
 
 class HeartbeatNode(CustomNode):
-    """Узел с фоновой задачей — периодически публикует heartbeat.
+    """Node with background task - periodically publishes heartbeat.
 
-    Демонстрирует создание и управление фоновой задачей внутри узла.
-    Задача запускается в start() и отменяется в stop().
+    Demonstrates how to create and manage a background task within a node.
+    The task is started at start() and canceled at stop().
 
-    Важно: все фоновые задачи должны быть отменены в stop(),
-    чтобы избежать утечек ресурсов и предупреждений asyncio.
+    Important: all background tasks must be canceled in stop(),
+    to avoid resource leaks and asyncio warnings.
     """
 
     def __init__(self, mqtt_client, topic_prefix: str, interval: float = 2.0) -> None:
@@ -565,12 +567,12 @@ class HeartbeatNode(CustomNode):
 
     async def start(self) -> None:
         self._is_running = True
-        # Запускаем фоновую задачу heartbeat
+        # Start the heartbeat background task
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
-        self.logger.info(f"HeartbeatNode запущен, heartbeat каждые {self._interval}s")
+        self.logger.info(f"HeartbeatNode is running, heartbeat every {self._interval}s")
 
     async def stop(self) -> None:
-        # Отменяем фоновую задачу перед остановкой
+        # Cancel a background task before stopping
         if self._heartbeat_task and not self._heartbeat_task.done():
             self._heartbeat_task.cancel()
             try:
@@ -579,67 +581,67 @@ class HeartbeatNode(CustomNode):
                 pass
             self._heartbeat_task = None
         await super().stop()
-        self.logger.info(f"HeartbeatNode остановлен (всего heartbeat: {self._beat_count})")
+        self.logger.info(f"HeartbeatNode stopped (total heartbeat: {self._beat_count})")
 
     async def _heartbeat_loop(self) -> None:
-        """Фоновый цикл: публикует heartbeat-сообщение периодически."""
+        """Background loop: Publishes a heartbeat message periodically."""
         try:
             while self._is_running:
                 self._beat_count += 1
-                # Публикуем heartbeat через publish (синхронный)
+                # Publish heartbeat via publish (synchronous)
                 self.publish("heartbeat", f"beat_{self._beat_count}", qos=0)
                 self.logger.debug(f"💓 heartbeat #{self._beat_count}")
                 await asyncio.sleep(self._interval)
         except asyncio.CancelledError:
-            self.logger.debug("Heartbeat loop отменена")
+            self.logger.debug("Heartbeat loop canceled")
             raise
 
     async def handle_message(self, topic: str, payload: bytes) -> None:
-        """HeartbeatNode не обрабатывает входящие сообщения."""
+        """HeartbeatNode does not process incoming messages."""
         pass
 
 
 # =====================================================================
-# Демонстрация: маршрутизация сообщений (route_message)
+# Demo: Message Routing (route_message)
 # =====================================================================
 
-# CustomNodeManager.route_message(topic, payload) — внутренний метод,
-# который вызывается KamioApp при получении каждого MQTT-сообщения.
-# Он проверяет все зарегистрированные узлы через node.matches(topic)
-# и вызывает handle_message() для каждого совпавшего узла.
+# CustomNodeManager.route_message(topic, payload) - internal method,
+# which is called by KamioApp when each MQTT message is received.
+# It checks all registered nodes via node.matches(topic)
+# and calls handle_message() for each matched node.
 #
-# Возвращает True, если хотя бы один узел обработал сообщение.
-# Это позволяет KamioApp знать, было ли сообщение обработано
-# кастомным узлом, или его нужно передать стандартным device-узлам.
+# Returns True if at least one node processed the message.
+# This allows KamioApp to know if the message has been processed
+# a custom node, or it needs to be transferred to standard device nodes.
 #
-# Пример маршрутизации:
-#   Узел "logger" с topic_prefix="sensors" → matches("sensors/temp") = True
-#   Узел "bridge" с topic_prefix="bridge" → matches("sensors/temp") = False
-#   Узел "converter" с topic_prefix="converter" → matches("converter/json/x") = True
+# Routing example:
+#   Node "logger" with topic_prefix="sensors" → matches("sensors/temp") = True
+#   Node "bridge" with topic_prefix="bridge" → matches("sensors/temp") = False
+#   Node "converter" with topic_prefix="converter" → matches("converter/json/x") = True
 #
-# Если несколько узлов совпадают с одним топиком, сообщение
-# доставляется каждому из них в порядке регистрации.
+# If several nodes match the same topic, the message
+# delivered to each of them in the order of registration.
 
 
 # =====================================================================
-# Демонстрация: matches() логика (prefix matching)
+# Demo: matches() logic (prefix matching)
 # =====================================================================
 
 
 def demo_matches_logic():
     """
-    Показывает логику работы matches() — проверки соответствия топика.
+    Shows the logic behind how matches() works—checking whether a topic matches.
 
-    CustomNode.matches(topic) возвращает True, если:
-    - topic == topic_prefix (точное совпадение)
-    - topic начинается с topic_prefix + "/" (префикс с разделителем)
+    CustomNode.matches(topic) returns True if:
+    - topic == topic_prefix (exact match)
+    - topic starts with topic_prefix + "/" (prefix with delimiter)
 
-    Это используется CustomNodeManager для маршрутизации сообщений:
-    только узлы, у которых matches() вернул True, получают сообщение.
+    This is used by the CustomNodeManager to route messages:
+    only nodes whose matches() returns True receive the message.
     """
-    logger.info("=== Демонстрация: matches() логика ===")
+    logger.info("=== Demo: matches() logic ===")
 
-    # Создаём mock MQTT-клиент (не подключаемся к брокеру)
+    # Create a mock MQTT client (do not connect to the broker)
     class MockMqtt:
         def subscribe(self, *a, **kw):
             pass
@@ -652,37 +654,37 @@ def demo_matches_logic():
 
     mock_mqtt = MockMqtt()
 
-    # Узел с префиксом "sensors"
+    # Node with "sensors" prefix
     node = MessageLoggerNode(mock_mqtt, "sensors")
-    logger.info(f"Узел: topic_prefix={node.topic_prefix!r}")
+    logger.info(f"Node: topic_prefix={node.topic_prefix!r}")
 
-    # Точное совпадение
+    # Exact match
     result = node.matches("sensors")
-    logger.info(f"matches('sensors') → {result} (точное совпадение)")
+    logger.info(f"matches('sensors') → {result} (exact match)")
 
-    # Совпадение с подпунктом
+    # Match with sub-item
     result = node.matches("sensors/temperature")
-    logger.info(f"matches('sensors/temperature') → {result} (префикс + /)")
+    logger.info(f"matches('sensors/temperature') → {result} (prefix + /)")
 
     result = node.matches("sensors/humidity/room1")
-    logger.info(f"matches('sensors/humidity/room1') → {result} (глубокий подпункт)")
+    logger.info(f"matches('sensors/humidity/room1') → {result} (deep subitem)")
 
-    # Не совпадает — другой префикс
+    # Doesn't match - different prefix
     result = node.matches("actuators/pump")
-    logger.info(f"matches('actuators/pump') → {result} (другой префикс)")
+    logger.info(f"matches('actuators/pump') → {result} (different prefix)")
 
-    # Не совпадает — "sensorsX" начинается с "sensors", но не с "sensors/"
+    # Doesn't match - "sensorsX" starts with "sensors" but not with "sensors/"
     result = node.matches("sensorsX")
-    logger.info(f"matches('sensorsX') → {result} (похожий, но не префикс)")
+    logger.info(f"matches('sensorsX') → {result} (similar, but not a prefix)")
 
-    # Пустой топик
+    # Empty topic
     result = node.matches("")
-    logger.info(f"matches('') → {result} (пустой топик)")
+    logger.info(f"matches('') → {result} (empty topic)")
 
-    # __repr__ узла
+    # __repr__ node
     logger.info(f"repr: {repr(node)}")
 
-    logger.info("Демонстрация matches() завершена\n")
+    logger.info("matches() demo complete\n")
 
 
 if __name__ == "__main__":

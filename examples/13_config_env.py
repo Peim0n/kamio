@@ -1,24 +1,21 @@
 """
-13 — Configuration (конфигурация из JSON и переменных окружения)
-=================================================================
+13 — Configuration (configuration from JSON and environment variables)
+===================================================================================
 
-Демонстрирует систему конфигурации Kamio:
-    - KamioApp(config_path="config.json") — загрузка из JSON-файла
-    - Config из JSON-файла
-    - Config из переменных окружения (Kamio_MQTT_BROKER, Kamio_LOG_LEVEL)
-    - Вложенные ключи через __ (Kamio_MQTT__TLS__CAFILE)
-    - Config.get() и Config.settings
-    - Приоритет: переменная окружения > JSON-файл > значение по умолчанию
+Demonstrates the Kamio configuration system:
+    - KamioApp(config_path="config.json") - load from JSON file
+    - Config from JSON file
+    - Config from environment variables (Kamio_MQTT_BROKER, Kamio_LOG_LEVEL)
+    - Nested keys via __ (Kamio_MQTT__TLS__CAFILE)
+    - Config.get() and Config.settings
+    - Precedence: environment variable > JSON file > default value
 
-Запуск::
+Run::
     python examples/13_config_env.py
 
-Или с переменными окружения::
+Or with environment variables::
     # Linux/Mac:
-    Kamio_MQTT_BROKER=mqtt://192.168.1.100:1883 \
-    Kamio_LOG_LEVEL=DEBUG \
-    Kamio_MQTT__TLS__CAFILE=/etc/ssl/certs/ca.pem \
-    python examples/13_config_env.py
+    Kamio_MQTT_BROKER=mqtt://192.168.1.100:1883 Kamio_LOG_LEVEL=DEBUG Kamio_MQTT__TLS__CAFILE=/etc/ssl/certs/ca.pem python examples/13_config_env.py
 
     # Windows (PowerShell):
     $env:Kamio_MQTT_BROKER = "mqtt://192.168.1.100:1883"
@@ -26,9 +23,10 @@
     $env:Kamio_MQTT__TLS__CAFILE = "C:\\certs\\ca.pem"
     python examples/13_config_env.py
 
-Предварительно запустите MQTT-брокер на localhost:1883
-(например, ``docker run -p 1883:1883 eclipse-mosquitto``).
+Pre-start MQTT broker on localhost:1883
+(e.g. ``docker run -p 1883:1883 eclipse-mosquitto``).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -40,7 +38,7 @@ from typing import Any
 
 from kamio import KamioApp, Config, Device, state
 
-# Настройка логирования — уровень будет уточнён из конфигурации ниже
+# Setting up logging - the level will be specified from the configuration below
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
@@ -49,35 +47,35 @@ logger = logging.getLogger("config_demo")
 
 
 # =====================================================================
-# Устройство для демонстрации
+# Demonstration device
 # =====================================================================
+
 
 class SimpleSensor(Device):
-    """Простой датчик с одним полем состояния."""
+    """A simple sensor with one state field."""
 
-    value: float = state(default=0.0, writable=True, description="Значение датчика")
+    value: float = state(default=0.0, writable=True, description="Sensor value")
 
 
 # =====================================================================
-# Создание демонстрационного config.json
+# Creating demo config.json
 # =====================================================================
+
 
 def create_demo_config() -> str:
-    """Создаёт временный JSON-файл конфигурации и возвращает путь.
+    """Creates a temporary JSON configuration file and returns the path.
 
-    В реальном проекте config.json существует рядом с приложением.
-    Здесь мы создаём его программно для самодостаточности примера.
+    In a real project, config.json exists next to the application.
+    Here we create it programmatically to make the example self-sufficient.
     """
     config_data = {
-        # --- Известные ключи (маппятся в Settings) ---
+        # --- Known keys (mapped in Settings) ---
         "mqtt_broker": "mqtt://localhost:1883",
         "log_level": "INFO",
-
-        # --- Пользовательские (произвольные) ключи ---
+        # --- Custom (arbitrary) keys ---
         "app_name": "config_demo_app",
         "version": "1.0.0",
-
-        # --- Вложенные ключи ---
+        # --- Nested keys ---
         "mqtt": {
             "tls": {
                 "cafile": None,
@@ -101,129 +99,130 @@ def create_demo_config() -> str:
         },
     }
 
-    # Создаём временный файл
+    # Create a temporary file
     config_path = os.path.join(tempfile.gettempdir(), "kamio_config_demo.json")
     with open(config_path, "w", encoding="utf-8") as f:
         json.dump(config_data, f, indent=2, ensure_ascii=False)
 
-    logger.info(f"Создан config.json: {config_path}")
+    logger.info(f"Created config.json: {config_path}")
     return config_path
 
 
 # =====================================================================
-# Демонстрация Config напрямую (без KamioApp)
+# Demonstration of Config directly (without KamioApp)
 # =====================================================================
 
-def demonstrate_config_standalone(config_path: str):
-    """Демонстрирует использование Config без создания KamioApp.
 
-    Config можно использовать как самостоятельный объект для чтения
-    настроек из JSON-файла и переменных окружения.
+def demonstrate_config_standalone(config_path: str):
+    """Demonstrates how to use Config without creating a KamioApp.
+
+    Config can be used as an independent object for reading
+    settings from the JSON file and environment variables.
     """
-    logger.info("=== Config как самостоятельный объект ===")
+    logger.info("=== Config as a separate object ===")
 
     config = Config(config_path=config_path)
 
-    # --- Config.settings — типизированный объект Settings ---
-    # Settings — frozen dataclass с известными полями:
+    # --- Config.settings — typed Settings object ---
+    # Settings - frozen dataclass with known fields:
     #   - mqtt_broker: str = "mqtt://localhost:1883"
     #   - log_level: str = "INFO"
     settings = config.settings
     logger.info(f"settings.mqtt_broker = {settings.mqtt_broker!r}")
     logger.info(f"settings.log_level = {settings.log_level!r}")
 
-    # --- Config.mqtt_broker и Config.log_level — короткие свойства ---
+    # --- Config.mqtt_broker and Config.log_level - short properties ---
     logger.info(f"config.mqtt_broker = {config.mqtt_broker!r}")
     logger.info(f"config.log_level (int) = {config.log_level}")
 
-    # --- Config.get() — универсальный метод получения значений ---
-    # Поддерживает dot-нотацию для вложенных ключей
-    logger.info("--- Config.get() с dot-нотацией ---")
+    # --- Config.get() - universal method for getting values ---
+    # Supports dot notation for nested keys
+    logger.info("--- Config.get() with dot notation ---")
 
-    # Простые (плоские) ключи
+    # Simple (flat) keys
     app_name = config.get("app_name", default="unknown")
     logger.info(f"app_name = {app_name!r}")
 
     version = config.get("version", default="0.0.0")
     logger.info(f"version = {version!r}")
 
-    # Вложенные ключи через dot-нотацию
+    # Nested keys using dot notation
     keepalive = config.get("mqtt.keepalive", default=60, cast=int)
     logger.info(f"mqtt.keepalive = {keepalive}")
 
     poll_interval = config.get("telemetry.poll_interval", default=0.1, cast=float)
     logger.info(f"telemetry.poll_interval = {poll_interval}")
 
-    # Глубоко вложенные ключи
+    # Deeply Nested Keys
     temp_min = config.get("thresholds.temperature.min", default=-999.0, cast=float)
     temp_max = config.get("thresholds.temperature.max", default=999.0, cast=float)
     logger.info(f"thresholds.temperature.min = {temp_min}")
     logger.info(f"thresholds.temperature.max = {temp_max}")
 
-    # Несуществующий ключ — возвращает default
-    missing = config.get("nonexistent.key", default="нет значения")
+    # Non-existent key - returns default
+    missing = config.get("nonexistent.key", default="no value")
     logger.info(f"nonexistent.key = {missing!r}")
 
-    # --- Config.get() с параметром cast ---
-    # cast приводит значение к нужному типу
-    logger.info("--- Config.get() с cast ---")
+    # --- Config.get() with cast parameter ---
+    # cast casts a value to the desired type
+    logger.info("--- Config.get() with cast ---")
     raw_value = config.get("mqtt.keepalive", default="60")
-    logger.info(f"mqtt.keepalive (без cast) = {raw_value!r} (тип: {type(raw_value).__name__})")
+    logger.info(f"mqtt.keepalive (no cast) = {raw_value!r} (type: {type(raw_value).__name__})")
 
     casted_value = config.get("mqtt.keepalive", default=60, cast=int)
-    logger.info(f"mqtt.keepalive (cast=int) = {casted_value!r} (тип: {type(casted_value).__name__})")
+    logger.info(
+        f"mqtt.keepalive (cast=int) = {casted_value!r} (type: {type(casted_value).__name__})"
+    )
 
-    # cast=bool для строковых значений
-    # "true", "1", "yes", "on" -> True; остальное -> False
+    # cast=bool for string values
+    # "true", "1", "yes", "on" -> True; rest -> False
     bool_value = config.get("debug_mode", default="false", cast=bool)
     logger.info(f"debug_mode (cast=bool) = {bool_value}")
 
-    # --- Переменные окружения ---
-    # Config автоматически накладывает переменные Kamio_* поверх JSON
-    logger.info("--- Переменные окружения Kamio_* ---")
-    logger.info("Приоритет: Kamio_* env > JSON > default")
-    logger.info(f"mqtt_broker (с учётом env) = {config.mqtt_broker!r}")
+    # --- Environment Variables ---
+    # Config automatically overlays Kamio_* variables on top of JSON
+    logger.info("--- Kamio_* environment variables ---")
+    logger.info("Precedence: Kamio_* env > JSON > default")
+    logger.info(f"mqtt_broker (including env) = {config.mqtt_broker!r}")
 
-    # Проверяем, была ли переменная окружения установлена
+    # Checking if the environment variable has been set
     env_broker = os.environ.get("Kamio_MQTT_BROKER")
     if env_broker:
-        logger.info(f"  (перекрыта env: Kamio_MQTT_BROKER={env_broker!r})")
+        logger.info(f"  (overridden by env: Kamio_MQTT_BROKER={env_broker!r})")
     else:
-        logger.info("  (env Kamio_MQTT_BROKER не установлена — используется JSON/default)")
+        logger.info("  (env Kamio_MQTT_BROKER is not installed - JSON/default is used)")
 
     return config
 
 
 # =====================================================================
-# Демонстрация переменных окружения
+# Environment Variables Demonstration
 # =====================================================================
 
+
 def demonstrate_env_vars():
-    """Демонстрирует маппинг переменных окружения на конфигурацию.
+    """Demonstrates mapping of environment variables to configuration.
 
-    Формат переменных:
-        Kamio_<KEY>           -> плоский ключ (нижний регистр)
-        Kamio_<KEY>__<SUBKEY> -> вложенный ключ (dot-нотация)
+    Variable format:
+        Kamio_<KEY> -> flat key (lower case)
+        Kamio_<KEY>__<SUBKEY> -> nested key (dot notation)
 
-    Примеры:
-        Kamio_MQTT_BROKER   -> mqtt_broker
-        Kamio_LOG_LEVEL     -> log_level
+    Examples:
+        Kamio_MQTT_BROKER -> mqtt_broker
+        Kamio_LOG_LEVEL -> log_level
         Kamio_MQTT__TLS__CAFILE -> mqtt.tls.cafile
-        Kamio_APP_NAME      -> app_name
+        Kamio_APP_NAME -> app_name
     """
-    logger.info("=== Маппинг переменных окружения ===")
+    logger.info("=== Mapping environment variables ===")
 
-    # Показываем текущие переменные Kamio_*
-    kamio_envs = {
-        k: v for k, v in os.environ.items()
-        if k.upper().startswith("KAMIO_")
-    }
+    # Show current Kamio_* variables
+    kamio_envs = {k: v for k, v in os.environ.items() if k.upper().startswith("KAMIO_")}
 
     if kamio_envs:
-        logger.info("Найдены переменные окружения Kamio_*:")
+        logger.info("Kamio_* environment variables found:")
         for key, value in sorted(kamio_envs.items()):
-            # Показываем маппинг
-            relative = key[len("Kamio_"):]
+            # Showing mapping
+            relative = key[len("Kamio_") :]
             if "__" in relative:
                 dotted = relative.replace("__", ".").lower()
                 logger.info(f"  {key} -> {dotted} = {value!r}")
@@ -231,85 +230,87 @@ def demonstrate_env_vars():
                 config_key = relative.lower()
                 logger.info(f"  {key} -> {config_key} = {value!r}")
     else:
-        logger.info("Переменные окружения Kamio_* не установлены.")
-        logger.info("Попробуйте запустить с переменными:")
+        logger.info("Kamio_* environment variables are not set.")
+        logger.info("Try running with variables:")
         logger.info("  Kamio_MQTT_BROKER=mqtt://broker:1883 python examples/13_config_env.py")
         logger.info("  Kamio_LOG_LEVEL=DEBUG python examples/13_config_env.py")
         logger.info("  Kamio_MQTT__TLS__CAFILE=/path/ca.pem python examples/13_config_env.py")
 
 
 # =====================================================================
-# Демонстрация KamioApp с config_path
+# KamioApp demo with config_path
 # =====================================================================
 
+
 async def demonstrate_app_with_config(config_path: str):
-    """Демонстрирует создание KamioApp с config_path.
+    """Demonstrates creating a KamioApp with config_path.
 
-    KamioApp загружает Config из указанного файла и использует
-    значения для mqtt_broker и log_level, если они не переданы
-    явно в конструктор.
+    KamioApp loads Config from the specified file and uses
+    values for mqtt_broker and log_level if not passed
+    explicitly into the constructor.
     """
-    logger.info("=== KamioApp с config_path ===")
+    logger.info("=== KamioApp with config_path ===")
 
-    # Создаём приложение с config_path
-    # Если mqtt_broker не указан явно, берётся из Config
-    # Если log_level не указан явно, берётся из Config
+    # Creating an application with config_path
+    # If mqtt_broker is not specified explicitly, it is taken from Config
+    # If log_level is not specified explicitly, it is taken from Config
     app = KamioApp(
         config_path=config_path,
         client_id="config_demo",
     )
 
-    # Доступ к конфигурации через app.config
+    # Accessing configuration via app.config
     logger.info(f"app.config.mqtt_broker = {app.config.mqtt_broker!r}")
     logger.info(f"app.config.log_level = {app.config.log_level}")
 
-    # Чтение пользовательских настроек через app.config.get()
+    # Reading user settings via app.config.get()
     app_name = app.config.get("app_name", default="unnamed")
     logger.info(f"app.config.get('app_name') = {app_name!r}")
 
-    # Вложенные ключи
+    # Nested Keys
     poll_interval = app.config.get("telemetry.poll_interval", default=0.1, cast=float)
     logger.info(f"app.config.get('telemetry.poll_interval') = {poll_interval}")
 
-    # --- Запуск приложения ---
+    # --- Start the application ---
     app.register(SimpleSensor)
     await app.start()
 
-    # Создаём устройство
+    # Creating a device
     sensor = await app.add_device("sensor_1", SimpleSensor)
 
-    # Используем конфигурацию для установки значения
+    # We use the configuration to set the value
     threshold = app.config.get("thresholds.temperature.max", default=50.0, cast=float)
     await sensor.value.set(threshold * 0.5)
-    logger.info(f"sensor.value = {sensor.value.get()} (половина от порога {threshold})")
+    logger.info(f"sensor.value = {sensor.value.get()} (half of {threshold} threshold)")
 
     await asyncio.sleep(1)
 
-    # --- Демонстрация Config.__repr__ ---
+    # --- Demo Config.__repr__ ---
     logger.info(f"Config repr: {repr(app.config)}")
 
     await app.stop()
 
 
 # =====================================================================
-# Главный цикл
+# Main loop
 # =====================================================================
 
-async def main():
-    logger.info("=== Демонстрация конфигурации Kamio ===\n")
 
-    # 1. Демонстрация переменных окружения
+async def main():
+    logger.info("=== Kamio configuration demo ===\n")
+
+    # 1. Demonstration of environment variables
     demonstrate_env_vars()
     logger.info("")
 
-    # 2. Создание демонстрационного config.json
+    # 2. Create a demo config.json
     config_path = create_demo_config()
 
-    # 3. Демонстрация Config как самостоятельного объекта
+    # 3. Demonstration of Config as an independent object
     demonstrate_config_standalone(config_path)
     logger.info("")
 
-    # 4. Дополнительные демонстрации (без MQTT-брокера)
+    # 4. Additional demos (without MQTT broker)
     demo_config_get_with_cast(config_path)
     demo_nested_keys(config_path)
     demo_settings_dataclass(config_path)
@@ -317,96 +318,102 @@ async def main():
     demo_priority_chain()
     demo_nested_internals()
 
-    # 5. Демонстрация KamioApp с config_path
+    # 5. KamioApp demo with config_path
     await demonstrate_app_with_config(config_path)
 
-    # Очистка
+    # Cleanup
     try:
         os.remove(config_path)
-        logger.info(f"\nУдалён временный файл: {config_path}")
+        logger.info(f"\nDeleted temporary file: {config_path}")
     except OSError:
         pass
 
 
 # =====================================================================
-# Демонстрация: Config.get с cast — приведение типов
+# Demo: Config.get with cast - type casting
 # =====================================================================
 
+
 def demo_config_get_with_cast(config_path: str):
-    """Подробно показывает параметр cast в Config.get().
+    """Shows the cast parameter in Config.get() in detail.
 
-    cast — опциональная функция для приведения значения к нужному типу.
-    Поддерживается: int, float, bool, str, и любые callable.
+    cast is an optional function to cast a value to the desired type.
+    Supported: int, float, bool, str, and any callable.
 
-    Особенности:
-    - cast=bool: строки "true", "1", "yes", "on" → True; остальное → False
-    - cast=int/float: стандартное преобразование
-    - При ошибке cast: логируется warning, возвращается default
-    - Если value is None и cast задан: возвращается default
+    Features:
+    - cast=bool: strings "true", "1", "yes", "on" → True; rest → False
+    - cast=int/float: standard conversion
+    - If cast fails: warning is logged, default is returned
+    - If value is None and cast is given: default is returned
     """
-    logger.info("=== Демонстрация: Config.get с cast ===")
+    logger.info("=== Demo: Config.get with cast ===")
 
     config = Config(config_path=config_path)
 
-    # cast=int — преобразование строки/float в int
+    # cast=int - convert string/float to int
     keepalive = config.get("mqtt.keepalive", default=60, cast=int)
-    logger.info(f"mqtt.keepalive (cast=int): {keepalive} (тип: {type(keepalive).__name__})")
+    logger.info(f"mqtt.keepalive (cast=int): {keepalive} (type: {type(keepalive).__name__})")
 
-    # cast=float — преобразование в float
+    # cast=float - conversion to float
     poll_interval = config.get("telemetry.poll_interval", default=0.1, cast=float)
-    logger.info(f"telemetry.poll_interval (cast=float): {poll_interval} (тип: {type(poll_interval).__name__})")
+    logger.info(
+        f"telemetry.poll_interval (cast=float): {poll_interval} (type: {type(poll_interval).__name__})"
+    )
 
-    # cast=bool — особая логика для строк
-    # "true", "1", "yes", "on" → True; всё остальное → False
-    # Если значение уже bool, возвращается как есть
+    # cast=bool - special logic for strings
+    # "true", "1", "yes", "on" → True; everything else → False
+    # If the value is already bool, it is returned as is
     verbose = config.get("logging.verbose", default=False, cast=bool)
-    logger.info(f"logging.verbose (cast=bool): {verbose} (тип: {type(verbose).__name__})")
+    logger.info(f"logging.verbose (cast=bool): {verbose} (type: {type(verbose).__name__})")
 
-    # cast с несуществующим ключом — возвращает default
+    # cast with a non-existent key - returns default
     missing = config.get("nonexistent", default=42, cast=int)
     logger.info(f"nonexistent (cast=int, default=42): {missing}")
 
-    # cast с ошибкой преобразования — возвращает default и логирует warning
-    # Создаём конфиг с строковым значением, которое нельзя преобразовать в int
+    # cast with conversion error - returns default and logs warning
+    # We create a config with a string value that cannot be converted to int
     bad_val = config.get("app_name", default=0, cast=int)
-    logger.info(f"app_name (cast=int, будет ошибка): {bad_val} (вернулся default при ошибке cast)")
+    logger.info(
+        f"app_name (cast=int, there will be an error): {bad_val} (default returned if cast failed)"
+    )
 
-    # cast=str — преобразование в строку
+    # cast=str - convert to string
     broker_str = config.get("mqtt_broker", default="", cast=str)
     logger.info(f"mqtt_broker (cast=str): {broker_str!r}")
 
-    logger.info("Демонстрация Config.get с cast завершена\n")
+    logger.info("Demonstration of Config.get with cast is complete\n")
 
 
 # =====================================================================
-# Демонстрация: вложенные ключи (dot notation)
+# Demo: nested keys (dot notation)
 # =====================================================================
+
 
 def demo_nested_keys(config_path: str):
-    """Подробно показывает доступ к вложенным ключам через dot-нотацию.
+    """Shows in detail access to nested keys via dot notation.
 
-    Config.get() поддерживает dot-нотацию для вложенных словарей:
+    Config.get() supports dot notation for nested dictionaries:
     "mqtt.tls.cafile" → config["mqtt"]["tls"]["cafile"]
 
-    Внутренне используется _get_nested(data, key), которая проходит
-    по частям ключа, разделённым точками.
+    Internally, _get_nested(data, key) is used, which passes
+    by parts of the key separated by dots.
     """
-    logger.info("=== Демонстрация: вложенные ключи (dot notation) ===")
+    logger.info("=== Demo: nested keys (dot notation) ===")
 
     config = Config(config_path=config_path)
 
-    # Одноуровневая вложенность
+    # Single-level nesting
     mqtt_keepalive = config.get("mqtt.keepalive", default=60)
     logger.info(f"mqtt.keepalive = {mqtt_keepalive}")
 
-    # Двухуровневая вложенность
+    # Two-level nesting
     tls_cafile = config.get("mqtt.tls.cafile", default=None)
     logger.info(f"mqtt.tls.cafile = {tls_cafile!r}")
 
     tls_certfile = config.get("mqtt.tls.certfile", default=None)
     logger.info(f"mqtt.tls.certfile = {tls_certfile!r}")
 
-    # Трёхуровневая вложенность
+    # Three-level nesting
     temp_min = config.get("thresholds.temperature.min", default=-999.0, cast=float)
     logger.info(f"thresholds.temperature.min = {temp_min}")
 
@@ -416,33 +423,34 @@ def demo_nested_keys(config_path: str):
     hum_min = config.get("thresholds.humidity.min", default=-1.0, cast=float)
     logger.info(f"thresholds.humidity.min = {hum_min}")
 
-    # Несуществующий вложенный ключ — возвращает default
-    missing = config.get("mqtt.tls.nonexistent", default="нет значения")
+    # Non-existent nested key - returns default
+    missing = config.get("mqtt.tls.nonexistent", default="no value")
     logger.info(f"mqtt.tls.nonexistent = {missing!r}")
 
-    # Несуществующий корневой ключ — возвращает default
-    missing_root = config.get("nonexistent.deep.key", default="нет")
+    # Non-existent root key - returns default
+    missing_root = config.get("nonexistent.deep.key", default="no")
     logger.info(f"nonexistent.deep.key = {missing_root!r}")
 
-    logger.info("Демонстрация вложенных ключей завершена\n")
+    logger.info("Demonstration of nested keys is complete\n")
 
 
 # =====================================================================
-# Демонстрация: settings dataclass — типизированный доступ
+# Demo: settings dataclass - typed access
 # =====================================================================
+
 
 def demo_settings_dataclass(config_path: str):
-    """Подробно показывает доступ к типизированным настройкам через Settings.
+    """Shows in detail access to typed settings via Settings.
 
-    Config.settings возвращает frozen dataclass Settings с известными полями:
+    Config.settings returns frozen dataclass Settings with known fields:
     - mqtt_broker: str = "mqtt://localhost:1883"
     - log_level: str = "INFO"
 
-    Settings валидируется при создании Config:
-    - mqtt_broker должен быть строкой (иначе — default)
-    - log_level должен быть из _LOG_LEVEL_NAMES (иначе — "INFO")
+    Settings is validated when creating Config:
+    - mqtt_broker must be a string (otherwise - default)
+    - log_level must be from _LOG_LEVEL_NAMES (otherwise “INFO”)
     """
-    logger.info("=== Демонстрация: settings dataclass ===")
+    logger.info("=== Demo: settings dataclass ===")
 
     config = Config(config_path=config_path)
     settings = config.settings
@@ -451,42 +459,43 @@ def demo_settings_dataclass(config_path: str):
     logger.info(f"settings.mqtt_broker = {settings.mqtt_broker!r}")
     logger.info(f"settings.log_level = {settings.log_level!r}")
 
-    # Проверяем, что Settings — frozen (нельзя изменить)
+    # Check that Settings is frozen (cannot be changed)
     logger.info(f"Settings is frozen: {settings.__dataclass_params__.frozen}")
 
-    # Короткие свойства Config делегируют в Settings
+    # Short Config properties delegate to Settings
     logger.info(f"config.mqtt_broker = {config.mqtt_broker!r}")
     logger.info(f"config.log_level (int) = {config.log_level} (logging constant)")
 
-    # log_level как строка vs как int
+    # log_level as string vs as int
     logger.info(f"settings.log_level (str) = {settings.log_level!r}")
-    logger.info(f"config.log_level (int) = {config.log_level} (например, 20 = INFO)")
+    logger.info(f"config.log_level(int) = {config.log_level} (e.g. 20 = INFO)")
 
-    # Проверка валидации: что если log_level невалидный?
-    # Config._validate_settings проверяет, что level в _LOG_LEVEL_NAMES
-    # Если нет — fallback на "INFO"
-    logger.info(f"Допустимые уровни логирования: DEBUG, INFO, WARNING, ERROR, CRITICAL")
+    # Validation check: what if log_level is invalid?
+    # Config._validate_settings checks that level is in _LOG_LEVEL_NAMES
+    # If not, fallback to "INFO"
+    logger.info(f"Acceptable logging levels: DEBUG, INFO, WARNING, ERROR, CRITICAL")
 
-    logger.info("Демонстрация settings dataclass завершена\n")
+    logger.info("Settings dataclass demo is complete\n")
 
 
 # =====================================================================
-# Демонстрация: boolean casting — преобразование строк в bool
+# Demo: boolean casting - converting strings to bool
 # =====================================================================
+
 
 def demo_boolean_casting():
-    """Подробно показывает логику cast=bool в Config.get().
+    """Shows the cast=bool logic in Config.get() in detail.
 
-    При cast=bool и строковом значении:
+    With cast=bool and a string value:
     - "true", "1", "yes", "on" (case-insensitive) → True
-    - Всё остальное → False
+    - Everything else → False
 
-    При cast=bool и нестроковом значении:
-    - bool(value) — стандартное Python преобразование
+    With cast=bool and non-string value:
+    - bool(value) - standard Python conversion
     """
-    logger.info("=== Демонстрация: boolean casting ===")
+    logger.info("=== Demo: boolean casting ===")
 
-    # Создаём временный конфиг с тестовыми значениями
+    # Create a temporary config with test values
     config_data = {
         "flag_true": "true",
         "flag_false": "false",
@@ -509,7 +518,7 @@ def demo_boolean_casting():
 
     config = Config(config_path=config_path)
 
-    # Строковые значения → cast=bool
+    # String values → cast=bool
     test_cases = [
         ("flag_true", "true"),
         ("flag_false", "false"),
@@ -522,44 +531,49 @@ def demo_boolean_casting():
         ("flag_empty", ""),
     ]
 
-    logger.info("Строковые значения (cast=bool):")
+    logger.info("String values (cast=bool):")
     for key, original in test_cases:
         result = config.get(key, default=False, cast=bool)
         logger.info(f"  '{original}' → {result}")
 
-    # Нестроковые значения → cast=bool (стандартный bool())
-    logger.info("Нестроковые значения (cast=bool):")
-    for key, label in [("flag_bool_true", "True"), ("flag_bool_false", "False"),
-                        ("flag_int_1", "1 (int)"), ("flag_int_0", "0 (int)")]:
+    # Non-string values → cast=bool (standard bool())
+    logger.info("Non-string values (cast=bool):")
+    for key, label in [
+        ("flag_bool_true", "True"),
+        ("flag_bool_false", "False"),
+        ("flag_int_1", "1 (int)"),
+        ("flag_int_0", "0 (int)"),
+    ]:
         result = config.get(key, default=False, cast=bool)
         logger.info(f"  {label} → {result}")
 
-    # Очистка
+    # Cleanup
     try:
         os.remove(config_path)
     except OSError:
         pass
 
-    logger.info("Демонстрация boolean casting завершена\n")
+    logger.info("Boolean casting demo complete\n")
 
 
 # =====================================================================
-# Демонстрация: приоритет env > file > default
+# Demo: priority env > file > default
 # =====================================================================
+
 
 def demo_priority_chain():
-    """Подробно показывает цепочку приоритета конфигурации.
+    """Shows the configuration priority chain in detail.
 
-    Приоритет значений (от высшего к низшему):
-    1. Переменная окружения (Kamio_KEY)
-    2. Значение из JSON-файла
-    3. Значение по умолчанию (default в Config.get() или Settings)
+    Value priority (highest to lowest):
+    1. Environment variable (Kamio_KEY)
+    2. Value from JSON file
+    3. Default value (default in Config.get() or Settings)
 
-    _overlay_env() накладывает переменные окружения поверх JSON-значений.
+    _overlay_env() overlays environment variables on top of JSON values.
     """
-    logger.info("=== Демонстрация: приоритет env > file > default ===")
+    logger.info("=== Demo: priority env > file > default ===")
 
-    # Создаём конфиг с известным значением
+    # Create a config with a known value
     config_data = {
         "mqtt_broker": "mqtt://from-file:1883",
         "log_level": "WARNING",
@@ -569,67 +583,68 @@ def demo_priority_chain():
     with open(config_path, "w", encoding="utf-8") as f:
         json.dump(config_data, f)
 
-    # Уровень 3: default (нет в файле, нет в env)
+    # Level 3: default (not in file, not in env)
     config = Config(config_path=config_path)
     missing = config.get("nonexistent_key", default="default_value")
-    logger.info(f"Уровень 3 (default): nonexistent_key = {missing!r}")
+    logger.info(f"Level 3 (default): nonexistent_key = {missing!r}")
 
-    # Уровень 2: file (есть в файле, нет в env)
+    # Level 2: file (available in file, not in env)
     file_val = config.get("custom_key", default="default_value")
-    logger.info(f"Уровень 2 (file): custom_key = {file_val!r}")
+    logger.info(f"Level 2 (file): custom_key = {file_val!r}")
 
-    # Уровень 2: file для mqtt_broker
+    # Level 2: file for mqtt_broker
     broker = config.mqtt_broker
-    logger.info(f"Уровень 2 (file): mqtt_broker = {broker!r}")
+    logger.info(f"Level 2 (file): mqtt_broker = {broker!r}")
 
-    # Уровень 1: env (если установлена переменная Kamio_CUSTOM_KEY)
+    # Level 1: env (if Kamio_CUSTOM_KEY variable is set)
     env_val = os.environ.get("Kamio_CUSTOM_KEY")
     if env_val:
-        logger.info(f"Уровень 1 (env): Kamio_CUSTOM_KEY установлена = {env_val!r}")
-        # Config.get вернёт значение из env, а не из файла
+        logger.info(f"Level 1 (env): Kamio_CUSTOM_KEY set = {env_val!r}")
+        # Config.get will return the value from env, not from file
         config_val = config.get("custom_key", default="default")
-        logger.info(f"  Config.get('custom_key') = {config_val!r} (env перекрывает file)")
+        logger.info(f"  Config.get('custom_key') = {config_val!r} (env overrides file)")
     else:
-        logger.info("Уровень 1 (env): Kamio_CUSTOM_KEY не установлена")
-        logger.info("  Попробуйте: Kamio_CUSTOM_KEY=env_value python examples/13_config_env.py")
+        logger.info("Level 1 (env): Kamio_CUSTOM_KEY not installed")
+        logger.info("  Try: Kamio_CUSTOM_KEY=env_value python examples/13_config_env.py")
 
-    # Демонстрация: env перекрывает file для mqtt_broker
+    # Demo: env overrides file for mqtt_broker
     env_broker = os.environ.get("Kamio_MQTT_BROKER")
     if env_broker:
-        logger.info(f"Уровень 1 (env): Kamio_MQTT_BROKER = {env_broker!r}")
-        logger.info(f"  Config.mqtt_broker = {config.mqtt_broker!r} (env перекрывает file)")
+        logger.info(f"Level 1 (env): Kamio_MQTT_BROKER = {env_broker!r}")
+        logger.info(f"  Config.mqtt_broker = {config.mqtt_broker!r} (env overrides file)")
     else:
-        logger.info("Уровень 1 (env): Kamio_MQTT_BROKER не установлена — используется file value")
+        logger.info("Level 1 (env): Kamio_MQTT_BROKER is not installed - file value is used")
 
-    # Очистка
+    # Cleanup
     try:
         os.remove(config_path)
     except OSError:
         pass
 
-    logger.info("Демонстрация приоритета завершена\n")
+    logger.info("Priority demonstration complete\n")
 
 
 # =====================================================================
-# Демонстрация: _get_nested vs _set_nested — внутренние методы
+# Demo: _get_nested vs _set_nested - internal methods
 # =====================================================================
+
 
 def demo_nested_internals():
-    """Показывает внутренние методы _get_nested и _set_nested.
+    """Shows the internal methods _get_nested and _set_nested.
 
-    Config._get_nested(data, key) — ищет значение по dot-ключу в словаре.
-    Возвращает None, если ключ не найден.
+    Config._get_nested(data, key) - searches for a value by dot key in the dictionary.
+    Returns None if the key is not found.
 
-    Config._set_nested(data, key, value) — устанавливает значение
-    по dot-ключу, создавая промежуточные словари при необходимости.
+    Config._set_nested(data, key, value) - sets the value
+    by dot key, creating intermediate dictionaries if necessary.
 
-    Эти методы используются внутри Config для:
-    - get(): _get_nested для поиска значения
-    - _overlay_env(): _set_nested для установки env-значений
+    These methods are used inside Config to:
+    - get(): _get_nested to look up the value
+    - _overlay_env(): _set_nested to set env values
     """
-    logger.info("=== Демонстрация: _get_nested vs _set_nested ===")
+    logger.info("=== Demo: _get_nested vs _set_nested ===")
 
-    # Тестовый словарь
+    # Test dictionary
     data = {
         "mqtt": {
             "host": "localhost",
@@ -641,47 +656,53 @@ def demo_nested_internals():
         "app_name": "test",
     }
 
-    # _get_nested — чтение
-    logger.info("Тестовый словарь:")
+    # _get_nested - read
+    logger.info("Test dictionary:")
     logger.info(f"  {data}")
 
-    # Чтение существующего ключа
+    # Reading an existing key
     host = Config._get_nested(data, "mqtt.host")
     logger.info(f"\n_get_nested(data, 'mqtt.host') = {host!r}")
 
-    # Чтение глубоко вложенного ключа
+    # Reading a deeply nested key
     cafile = Config._get_nested(data, "mqtt.tls.cafile")
     logger.info(f"_get_nested(data, 'mqtt.tls.cafile') = {cafile!r}")
 
-    # Чтение несуществующего ключа → None
+    # Reading a non-existent key → None
     missing = Config._get_nested(data, "mqtt.tls.nonexistent")
     logger.info(f"_get_nested(data, 'mqtt.tls.nonexistent') = {missing!r}")
 
-    # Чтение ключа, где промежуточный элемент не dict → None
+    # Reading a key where the intermediate element is not dict -> None
     bad = Config._get_nested(data, "app_name.sub")
-    logger.info(f"_get_nested(data, 'app_name.sub') = {bad!r} (app_name не dict)")
+    logger.info(f"_get_nested(data, 'app_name.sub') = {bad!r} (app_name not dict)")
 
-    # _set_nested — запись
-    logger.info("\n_set_nested — запись:")
+    # _set_nested - write
+    logger.info("\n_set_nested - write:")
 
-    # Установка нового значения в существующий путь
+    # Setting a new value to an existing path
     Config._set_nested(data, "mqtt.port", 8883)
-    logger.info(f"_set_nested(data, 'mqtt.port', 8883) → data['mqtt']['port'] = {data['mqtt']['port']}")
+    logger.info(
+        f"_set_nested(data, 'mqtt.port', 8883) → data['mqtt']['port'] = {data['mqtt']['port']}"
+    )
 
-    # Установка нового вложенного ключа
+    # Installing a new nested key
     Config._set_nested(data, "mqtt.tls.certfile", "/path/cert.pem")
-    logger.info(f"_set_nested(data, 'mqtt.tls.certfile', ...) → data['mqtt']['tls']['certfile'] = {data['mqtt']['tls']['certfile']!r}")
+    logger.info(
+        f"_set_nested(data, 'mqtt.tls.certfile', ...) → data['mqtt']['tls']['certfile'] = {data['mqtt']['tls']['certfile']!r}"
+    )
 
-    # Установка полностью нового пути (создаёт промежуточные dict)
+    # Setting a completely new path (creates intermediate dicts)
     Config._set_nested(data, "new.deep.path", "value")
     logger.info(f"_set_nested(data, 'new.deep.path', 'value') → data['new'] = {data['new']}")
 
-    # Перезапись существующего значения
+    # Overwriting an existing value
     Config._set_nested(data, "app_name", "updated")
-    logger.info(f"_set_nested(data, 'app_name', 'updated') → data['app_name'] = {data['app_name']!r}")
+    logger.info(
+        f"_set_nested(data, 'app_name', 'updated') → data['app_name'] = {data['app_name']!r}"
+    )
 
-    logger.info(f"\nИтоговый словарь: {data}")
-    logger.info("Демонстрация _get_nested / _set_nested завершена\n")
+    logger.info(f"\nFinal dictionary: {data}")
+    logger.info("_get_nested / _set_nested demo is complete\n")
 
 
 if __name__ == "__main__":

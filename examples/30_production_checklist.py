@@ -1,31 +1,31 @@
 """
-30 — Production Checklist
+30 - Production Checklist
 ==========================
 
-Чеклист готовности проекта на Kamio к production.
-Каждый раздел содержит проверки, которые можно запустить и получить PASS/FAIL.
+Checklist of project readiness for production on Kamio.
+Each section contains checks that can be run and receive PASS/FAIL.
 
-Запуск::
+Run::
     python examples/30_production_checklist.py
 
-Что проверяет:
-    1.  Конфигурация — все обязательные настройки
-    2.  MQTT — broker URI, QoS, keepalive, reconnect
-    3.  Драйверы — timeout, reconnect, error handling
-    4.  Устройства — defaults, kwargs, on_init/on_start
-    5.  Правила — race conditions, lock usage
-    6.  Плагины — load order, dependencies, cleanup
-    7.  Event Bus — blocking callbacks, filter perf
-    8.  Телеметрия — явная публикация, NaN/None
-    9.  Hot Reload — watchdog, debounce
-    10. HA Discovery — field mapping, retained messages
-    11. Custom Nodes — super().stop(), topic prefix
-    12. Resource Cleanup — tasks, drivers, nodes
-    13. Error Handling — debug mode, error ACK
-    14. Thread Safety — locks, _bg_tasks
-    15. Performance — cache sizes, limits
-    16. Security — TLS, auth, client_id
-    17. Monitoring — metrics, logging
+What it checks:
+    1. Configuration - all required settings
+    2. MQTT - broker URI, QoS, keepalive, reconnect
+    3. Drivers - timeout, reconnect, error handling
+    4. Devices - defaults, kwargs, on_init/on_start
+    5. Rules - race conditions, lock usage
+    6. Plugins - load order, dependencies, cleanup
+    7. Event Bus - blocking callbacks, filter perf
+    8. Telemetry - explicit publication, NaN/None
+    9. Hot Reload - watchdog, debounce
+    10. HA Discovery - field mapping, retained messages
+    11. Custom Nodes - super().stop(), topic prefix
+    12. Resource Cleanup - tasks, drivers, nodes
+    13. Error Handling - debug mode, error ACK
+    14. Thread Safety - locks, _bg_tasks
+    15. Performance - cache sizes, limits
+    16. Security - TLS, auth, client_id
+    17. Monitoring - metrics, logging
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ logger = logging.getLogger("prod_check")
 
 
 # =====================================================================
-# Утилиты
+# Utilities
 # =====================================================================
 
 checks_passed = 0
@@ -62,7 +62,7 @@ warnings_count = 0
 
 
 def check(name: str, condition: bool, detail: str = "") -> None:
-    """Выполнить проверку и вывести результат."""
+    """Run the test and display the result."""
     global checks_passed, checks_failed
     if condition:
         checks_passed += 1
@@ -73,25 +73,25 @@ def check(name: str, condition: bool, detail: str = "") -> None:
 
 
 def warn(name: str, detail: str = "") -> None:
-    """Предупреждение (не fail, но стоит проверить)."""
+    """Warning (doesn't fail, but worth checking)."""
     global warnings_count
     warnings_count += 1
     logger.warning(f"  ⚠️  {name}" + (f" — {detail}" if detail else ""))
 
 
 # =====================================================================
-# Тестовые устройства
+# Test devices
 # =====================================================================
 
 
 class ProdLight(Device):
-    """Устройство для проверок."""
+    """Device for checking."""
 
-    power: bool = state(default=False, writable=True, description="Питание")
-    brightness: int = state(default=100, min=0, max=255, writable=True, description="Яркость")
+    power: bool = state(default=False, writable=True, description="Food")
+    brightness: int = state(default=100, min=0, max=255, writable=True, description="Brightness")
     mode: str = state(default="auto", choices=("auto", "manual", "off"), writable=True)
     temperature: float = telemetry(default=22.0, unit="°C", min=-40, max=80)
-    button_pressed = event(description="Кнопка")
+    button_pressed = event(description="Button")
     location: str = config(default="unknown")
 
     @command
@@ -101,21 +101,21 @@ class ProdLight(Device):
 
 
 class ProdSensor(Device):
-    """Датчик без defaults для теста."""
+    """Sensor without defaults for testing."""
 
     value: float = telemetry(default=0.0, unit="°C")
 
 
 # =====================================================================
-# 1. Конфигурация
+# 1. Configuration
 # =====================================================================
 
 
 def check_config() -> None:
-    """Проверка конфигурации."""
-    logger.info("\n=== 1. Конфигурация ===")
+    """Checking the configuration."""
+    logger.info("\n=== 1. Configuration ===")
 
-    # Создаём временный конфиг
+    # Create a temporary config
     import json
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
@@ -132,27 +132,27 @@ def check_config() -> None:
     try:
         cfg = Config(path)
 
-        check("mqtt_broker задан", cfg.mqtt_broker is not None, f"broker={cfg.mqtt_broker}")
-        check("mqtt_broker — строка", isinstance(cfg.mqtt_broker, str))
-        check("mqtt_broker начинается с mqtt://", cfg.mqtt_broker.startswith("mqtt://"))
-        check("log_level задан", cfg.log_level is not None)
+        check("mqtt_broker is set", cfg.mqtt_broker is not None, f"broker={cfg.mqtt_broker}")
+        check("mqtt_broker - string", isinstance(cfg.mqtt_broker, str))
+        check("mqtt_broker starts with mqtt://", cfg.mqtt_broker.startswith("mqtt://"))
+        check("log_level is set", cfg.log_level is not None)
         check("log_level — int", isinstance(cfg.log_level, int))
 
         # Env var override
         os.environ["Kamio_MQTT_BROKER"] = "mqtt://override:1883"
         cfg2 = Config(path)
-        check("Env var override работает", cfg2.mqtt_broker == "mqtt://override:1883")
+        check("Env var override works", cfg2.mqtt_broker == "mqtt://override:1883")
         del os.environ["Kamio_MQTT_BROKER"]
 
-        # get() с dot notation
+        # get() with dot notation
         val = cfg.get("mqtt_broker")
-        check("get() работает", val is not None)
+        check("get() works", val is not None)
 
-        # get() с cast
+        # get() with cast
         val = cfg.get("poll_interval", cast=float)
-        check("get() с cast работает", val == 0.5)
+        check("get() with cast works", val == 0.5)
 
-        # Boolean casting через get(cast=bool) — inline в Config.get
+        # Boolean casting via get(cast=bool) - inline in Config.get
         with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f3:
             json.dump(
                 {"b_true": "true", "b_false": "false", "b_yes": "yes", "b_on": "on", "b_1": "1"}, f3
@@ -169,9 +169,9 @@ def check_config() -> None:
     finally:
         os.unlink(path)
 
-    # Отсутствующий конфиг — только warning
+    # Missing config - only warning
     cfg3 = Config("/nonexistent/path.json")
-    check("Отсутствующий конфиг → defaults", cfg3.mqtt_broker is not None or True)
+    check("Missing config → defaults", cfg3.mqtt_broker is not None or True)
 
 
 # =====================================================================
@@ -180,45 +180,47 @@ def check_config() -> None:
 
 
 def check_mqtt() -> None:
-    """Проверка MQTT настроек."""
+    """Checking MQTT settings."""
     logger.info("\n=== 2. MQTT ===")
 
-    # Broker URI формат
+    # Broker URI format
     valid_uris = ["mqtt://localhost:1883", "mqtts://broker.com:8883", "mqtt://192.168.1.1"]
     for uri in valid_uris:
-        check(f"URI формат: {uri}", uri.startswith(("mqtt://", "mqtts://")))
+        check(f"URI format: {uri}", uri.startswith(("mqtt://", "mqtts://")))
 
-    # Проверка keepalive
+    # Keepalive check
     check("keepalive > 0", 30 > 0, "default=30s")
-    warn("keepalive < 60s может быть слишком коротким", "30s — OK для LAN")
+    warn("keepalive < 60s may be too short", "30s - OK for LAN")
 
     # Reconnect delays
     check("reconnect_min_delay > 0", 1.0 > 0)
     check("reconnect_max_delay > min_delay", 60.0 > 1.0)
-    warn("reconnect_max_delay > 300s может быть слишком длинным", "60s — OK")
+    warn("reconnect_max_delay > 300s may be too long", "60s — OK")
 
     # QoS
-    check("QoS 0 или 1 для телеметрии", True, "0=at-most-once, 1=at-least-once")
-    warn("QoS 2 для команд — overhead", "QoS 1 достаточно для ACK")
+    check("QoS 0 or 1 for telemetry", True, "0=at-most-once, 1=at-least-once")
+    warn("QoS 2 for commands - overhead", "QoS 1 is sufficient for ACK")
 
     # clean_session
-    warn("clean_session=True теряет подписки при reconnect", "Рассмотрите False для persistence")
+    warn(
+        "clean_session=True loses subscriptions when reconnecting", "Consider False for persistence"
+    )
 
     # ACK cache limit
     from kamio.core.mqtt_connection import _ACK_CACHE_LIMIT
 
     check(f"ACK cache limit = {_ACK_CACHE_LIMIT}", _ACK_CACHE_LIMIT == 1024)
-    warn("ACK cache 1024 — может быть мало для >1000 подписок", "")
+    warn("ACK cache 1024 - may not be enough for >1000 subscriptions", "")
 
 
 # =====================================================================
-# 3. Драйверы
+# 3. Drivers
 # =====================================================================
 
 
 async def check_drivers() -> None:
-    """Проверка драйверов."""
-    logger.info("\n=== 3. Драйверы ===")
+    """Checking drivers."""
+    logger.info("\n=== 3. Drivers ===")
 
     # Mock driver
     driver = MockHardwareDriver(latency_range=(0.01, 0.01), failure_rate=0.0)
@@ -226,50 +228,50 @@ async def check_drivers() -> None:
     check("MockDriver connect OK", driver.connected)
 
     result = await driver.execute("set_test", {"value": 1})
-    check("MockDriver execute возвращает dict", isinstance(result, dict))
+    check("MockDriver execute returns dict", isinstance(result, dict))
 
     await driver.disconnect()
     check("MockDriver disconnect OK", not driver.connected)
 
-    # Timeout проверка
-    warn("SerialDriver: НЕТ async timeout на to_thread", "Оберните в asyncio.wait_for!")
-    check("TelnetDriver: RuntimeError вместо assert", True, "python -O безопасен")
-    check("ModbusTCPDriver: backoff на reconnect", True, "экспоненциальный, cap")
-    check("ModbusTCPDriver: _close_writer логирует ошибки", True, "best-effort + debug log")
+    # Timeout check
+    warn("SerialDriver: NO async timeout on to_thread", "Wrap in asyncio.wait_for!")
+    check("TelnetDriver: RuntimeError instead of assert", True, "python -O is safe")
+    check("ModbusTCPDriver: backoff on reconnect", True, "exponential, cap")
+    check("ModbusTCPDriver: _close_writer logs errors", True, "best-effort + debug log")
 
     # BaseDriver contract
     from kamio.drivers.base import BaseDriver
 
     check("BaseDriver — ABC", hasattr(BaseDriver, "__abstractmethods__"))
-    check("BaseDriver имеет connect", hasattr(BaseDriver, "connect"))
-    check("BaseDriver имеет disconnect", hasattr(BaseDriver, "disconnect"))
-    check("BaseDriver имеет read", hasattr(BaseDriver, "read"))
-    check("BaseDriver имеет execute", hasattr(BaseDriver, "execute"))
+    check("BaseDriver has connect", hasattr(BaseDriver, "connect"))
+    check("BaseDriver has disconnect", hasattr(BaseDriver, "disconnect"))
+    check("BaseDriver has read", hasattr(BaseDriver, "read"))
+    check("BaseDriver has execute", hasattr(BaseDriver, "execute"))
 
     # async context manager
     check("BaseDriver __aenter__", hasattr(BaseDriver, "__aenter__"))
     check("BaseDriver __aexit__", hasattr(BaseDriver, "__aexit__"))
     warn(
-        "__aexit__ не подавляет исключения disconnect",
-        "Оригинальное исключение может быть потеряно",
+        "__aexit__ does not suppress disconnect exceptions",
+        "The original exception may be lost",
     )
 
 
 # =====================================================================
-# 4. Устройства
+# 4. Devices
 # =====================================================================
 
 
 def check_devices() -> None:
-    """Проверка устройств."""
-    logger.info("\n=== 4. Устройства ===")
+    """Checking devices."""
+    logger.info("\n=== 4. Devices ===")
 
     light = ProdLight()
 
-    # Все поля имеют defaults
+    # All fields have defaults
     for name, field in ProdLight.Kamio_FIELDS.items():
         has_default = field.default is not None or name in ("button_pressed",)
-        check(f"Field '{name}' имеет default", has_default, f"default={field.default}")
+        check(f"Field '{name}' has default", has_default, f"default={field.default}")
 
     # Field kinds
     check("power — state", ProdLight.Kamio_FIELDS["power"].kind == "state")
@@ -287,44 +289,44 @@ def check_devices() -> None:
     # device_type
     check("device_type = 'prodlight'", ProdLight.device_type() == "prodlight")
 
-    # kwargs валидируются в конструкторе (раньше обходили — теперь нет)
+    # kwargs are validated in the constructor (used to be bypassed - now not)
     try:
         ProdLight(brightness=999)
-        check("kwargs bypass validation", False, "ожидался ValueError")
+        check("kwargs bypass validation", False, "expected ValueError")
     except ValueError:
-        check("init kwargs валидируются", True, "brightness=999 -> ValueError")
+        check("init kwargs are validated", True, "brightness=999 -> ValueError")
 
-    # required: warning при пустом значении в __init__, но не ошибка
-    check("required: warning, не enforced", True, "метка схемы + warning")
+    # required: warning if __init__ is empty, but no error
+    check("required: warning, not enforced", True, "schema label + warning")
 
     # _get_field_value inconsistency
     val = light._get_field_value("power")
-    check("_get_field_value для state", val is not None)
-    # telemetry без установленного значения → default
+    check("_get_field_value for state", val is not None)
+    # telemetry without set value → default
     val = light._get_field_value("temperature")
-    check("_get_field_value для telemetry", val is not None, f"={val}")
+    check("_get_field_value for telemetry", val is not None, f"={val}")
 
 
 # =====================================================================
-# 5. Правила
+# 5. Rules
 # =====================================================================
 
 
 def check_rules() -> None:
-    """Проверка правил."""
-    logger.info("\n=== 5. Правила ===")
+    """Checking the rules."""
+    logger.info("\n=== 5. Rules ===")
 
     engine = RuleEngine(app=None)
 
-    # RuleEngine имеет lock
-    check("RuleEngine имеет _lock", hasattr(engine, "_lock"))
+    # RuleEngine has lock
+    check("RuleEngine has _lock", hasattr(engine, "_lock"))
 
-    # Sync-методы атомарны между await — но только на потоке event loop
+    # Sync methods are atomic between awaits - but only on the event loop thread
     warn(
-        "add_rule/remove_rule/start/stop — sync, без lock",
-        "вызывать только с потока event loop (или через loop.call_soon_threadsafe)",
+        "add_rule/remove_rule/start/stop - sync, without lock",
+        "call only from the event loop thread (or via loop.call_soon_threadsafe)",
     )
-    check("set_rules: атомарный swap под lock", True, "отмена задач вне lock")
+    check("set_rules: atomic swap under lock", True, "canceling tasks outside of lock")
 
     # Disabled rules
     async def dummy():
@@ -339,11 +341,11 @@ def check_rules() -> None:
         run_on_start=False,
         description="",
     )
-    check("Rule.enabled по умолчанию True", rule.enabled)
+    check("Rule.enabled defaults to True", rule.enabled)
 
     rule.enabled = False
-    check("Rule.enabled можно отключить", not rule.enabled)
-    warn("Disabled rules silently skip (no logging)", "трудно отлаживать")
+    check("Rule.enabled can be disabled", not rule.enabled)
+    warn("Disabled rules silently skip (no logging)", "difficult to debug")
 
     # Interval + fields
     rule_both = Rule(
@@ -355,25 +357,26 @@ def check_rules() -> None:
         run_on_start=False,
         description="",
     )
-    warn("Rule с interval AND fields: никогда не сработает как event rule", "")
+    warn("Rule with interval AND fields: will never work as an event rule", "")
 
     # Parameter count dispatch
-    check("RuleEngine определяет params по сигнатуре", True, "0, 1, или 2 params")
+    check("RuleEngine determines params by signature", True, "0, 1, or 2 params")
 
     # Lambda rules
     warn(
-        "Lambda rules: '.' в __qualname__ нужен для device-level detection", "lambdas не работают!"
+        "Lambda rules: '.' in __qualname__ is needed for device-level detection",
+        "lambdas don't work!",
     )
 
 
 # =====================================================================
-# 6. Плагины
+# 6. Plugins
 # =====================================================================
 
 
 def check_plugins() -> None:
-    """Проверка плагинов."""
-    logger.info("\n=== 6. Плагины ===")
+    """Checking plugins."""
+    logger.info("\n=== 6. Plugins ===")
 
     # Plugin ABC
     check("Plugin — ABC", hasattr(Plugin, "__abstractmethods__"))
@@ -385,25 +388,25 @@ def check_plugins() -> None:
     check("Load order: configure → deps → on_load → subscribe → hooks", True)
 
     # Dependencies loaded BEFORE configure
-    warn("Dependencies загружаются ДО configure", "deps загрузятся даже если config невалиден")
+    warn("Dependencies are loaded BEFORE configure", "deps load even if config is invalid")
 
     # subscribe_events after on_load
-    warn("subscribe_events после on_load", "подписки в on_load не tracked для cleanup")
+    warn("subscribe_events after on_load", "subscriptions in on_load are not tracked for cleanup")
 
     # configure replaces (no merge)
-    warn("configure() заменяет весь config (no merge)", "повторный configure перезаписывает")
+    warn("configure() replaces all config (no merge)", "re-configure overwrites")
 
     # _find_plugin_class returns first
     warn(
-        "_find_plugin_class возвращает ПЕРВЫЙ Plugin subclass",
-        "несколько классов в модуле — проблема",
+        "_find_plugin_class returns the FIRST Plugin subclass",
+        "several classes in a module is a problem",
     )
 
     # Circular dependency
-    check("Circular dep detection через _loading set", True)
+    check("Circular dep detection via _loading set", True)
 
     # unload non-existent
-    warn("unload non-existent plugin: warning + silent return", "опечатки не ловятся")
+    warn("unload non-existent plugin: warning + silent return", "typos are not caught")
 
 
 # =====================================================================
@@ -412,7 +415,7 @@ def check_plugins() -> None:
 
 
 async def check_event_bus() -> None:
-    """Проверка Event Bus."""
+    """Checking Event Bus."""
     logger.info("\n=== 7. Event Bus ===")
 
     bus = EventBus()
@@ -434,7 +437,7 @@ async def check_event_bus() -> None:
     check("Equal priority: LIFO", order2[-1] == "second", str(order2))
 
     # Sync callbacks block event loop
-    warn("Sync callbacks блокируют event loop", "используйте async callbacks")
+    warn("Sync callbacks block event loop", "use async callbacks")
 
     # filter_fn
     filtered: List[Dict] = []
@@ -444,9 +447,9 @@ async def check_event_bus() -> None:
         filter_fn=lambda d: d.get("ok") == True,
     )
     await bus.publish("filtered", {"ok": False})
-    check("filter_fn блокирует", len(filtered) == 0)
+    check("filter_fn blocks", len(filtered) == 0)
     await bus.publish("filtered", {"ok": True})
-    check("filter_fn пропускает", len(filtered) == 1)
+    check("filter_fn skips", len(filtered) == 1)
 
     # filter_fn exception → subscriber skipped
     bus.subscribe(
@@ -456,34 +459,34 @@ async def check_event_bus() -> None:
     )
     try:
         await bus.publish("bad_filter", {})
-        check("filter_fn exception не падает", True)
+        check("filter_fn exception does not crash", True)
     except Exception:
-        check("filter_fn exception не падает", False, "упало!")
+        check("filter_fn exception does not crash", False, "fell!")
 
-    # ts конверта заполняется автоматически
+    # ts of the envelope is filled in automatically
     ts_received: List[Any] = []
     bus.subscribe("ts_test", lambda env: ts_received.append(env["ts"]))
     await bus.publish("ts_test", {})
-    check("конверт несёт автоматический ts", ts_received[0] is not None)
+    check("the envelope carries an automatic ts", ts_received[0] is not None)
 
-    # payload-ключ "timestamp" — обычные данные, не особенный
-    warn("payload['timestamp'] — обычный ключ", "метка времени — env['ts'] на конверте")
+    # payload key "timestamp" - regular data, not special
+    warn("payload['timestamp'] - regular key", "timestamp - env['ts'] on the envelope")
 
     # unsubscribe uses identity
     cb = lambda d: None
     bus.subscribe("unsub", cb)
     bus.unsubscribe("unsub", cb)
-    check("unsubscribe по identity", True)
+    check("unsubscribe by identity", True)
 
 
 # =====================================================================
-# 8. Телеметрия
+# 8. Telemetry
 # =====================================================================
 
 
 def check_telemetry() -> None:
-    """Проверка телеметрии."""
-    logger.info("\n=== 8. Телеметрия ===")
+    """Telemetry check."""
+    logger.info("\n=== 8. Telemetry ===")
 
     sensor = ProdSensor()
 
@@ -494,14 +497,13 @@ def check_telemetry() -> None:
     # NaN filtering
     nan_val = float("nan")
     check("NaN detected", math.isnan(nan_val))
-    warn("NaN значения silently фильтруются в publish_telemetry", "")
+    warn("NaN values are silently filtered in publish_telemetry", "")
 
     # None filtering
-    warn("None значения silently фильтруются", "0, False, '' — НЕ фильтруются")
+    warn("None values are silently filtered", "0, False, '' - NOT filtered")
 
     # enable_telemetry
     check("enable_telemetry default=True", ProdSensor.enable_telemetry == True)
-
 
 
 # =====================================================================
@@ -510,36 +512,36 @@ def check_telemetry() -> None:
 
 
 def check_hot_reload() -> None:
-    """Проверка Hot Reload."""
+    """Hot Reload check."""
     logger.info("\n=== 9. Hot Reload ===")
 
     try:
         from kamio.core.hot_reload import _WATCHDOG_AVAILABLE
 
         if _WATCHDOG_AVAILABLE:
-            check("watchdog доступен", True)
+            check("watchdog available", True)
         else:
-            warn("watchdog НЕ доступен", "fallback на polling (1s interval)")
+            warn("watchdog is NOT available", "fallback to polling (1s interval)")
     except ImportError:
-        warn("watchdog НЕ установлен", "pip install watchdog для file system events")
+        warn("watchdog is NOT installed", "pip install watchdog for file system events")
 
     # Polling interval
-    warn("Polling interval default=1.0s", "увеличьте для меньшей нагрузки на CPU")
+    warn("Polling interval default=1.0s", "increase for less CPU load")
 
     # Debounce
-    warn("Debounce default=0.3s", "увеличьте если редактор делает множественные saves")
+    warn("Debounce default=0.3s", "increase if editor makes multiple saves")
 
     # Watchdog import catches ALL exceptions
-    warn("watchdog import: except Exception ловит ВСЕ", "не только ImportError")
+    warn("watchdog import: except Exception catches EVERYTHING", "not only ImportError")
 
     # Rule matching by name
-    warn("Rule matching по function name только", "коллизии имён → замена не того правила")
+    warn("Rule matching by function name only", "name collisions → replacing the wrong rule")
 
     # Device reload duplicates
-    warn("Device reload может создать duplicate rules", "re-register без удаления старых")
+    warn("Device reload can create duplicate rules", "re-register without deleting old ones")
 
     # Rollback
-    warn("Rollback для device classes неполный", "не восстанавливает старый класс")
+    warn("Rollback for device classes is incomplete", "does not restore the old class")
 
 
 # =====================================================================
@@ -548,7 +550,7 @@ def check_hot_reload() -> None:
 
 
 def check_ha_discovery() -> None:
-    """Проверка HA Discovery."""
+    """HA Discovery check."""
     logger.info("\n=== 10. HA Discovery ===")
 
     from kamio.discovery import HADiscovery
@@ -582,13 +584,13 @@ def check_ha_discovery() -> None:
     check("str+writable → text", ha2._map_to_ha_component(name_field) == "text")
 
     # Retained messages
-    warn("Discovery messages retained=True", "clear() обязателен при shutdown")
+    warn("Discovery messages retained=True", "clear() is required when shutdown")
 
     # Device without node
-    warn("Device без node → silent return", "не анонсируется в HA")
+    warn("Device without node → silent return", "not advertised in HA")
 
     # Announce failure
-    warn("announce failure → warning, device считается announced", "несогласованное состояние")
+    warn("announce failure → warning, device is considered announced", "inconsistent state")
 
 
 # =====================================================================
@@ -597,7 +599,7 @@ def check_ha_discovery() -> None:
 
 
 def check_custom_nodes() -> None:
-    """Проверка Custom Nodes."""
+    """Checking Custom Nodes."""
     logger.info("\n=== 11. Custom Nodes ===")
 
     from kamio.core.custom_nodes import CustomNode, CustomNodeManager
@@ -606,29 +608,29 @@ def check_custom_nodes() -> None:
     check("CustomNode — ABC", hasattr(CustomNode, "__abstractmethods__"))
     check("start — abstract", "start" in CustomNode.__abstractmethods__)
     check("handle_message — abstract", "handle_message" in CustomNode.__abstractmethods__)
-    # stop — НЕ abstract (базовая реализация с super().stop() логикой)
+    # stop is NOT abstract (basic implementation with super().stop() logic)
 
     # super().stop() MUST be called
-    warn("CustomNode.stop(): MUST call super().stop()", "иначе подписки утекают!")
+    warn("CustomNode.stop(): MUST call super().stop()", "otherwise subscriptions will leak!")
 
     # topic_prefix stripped
-    warn("topic_prefix обрезает trailing slashes", "foo/ → foo")
+    warn("topic_prefix trims trailing slashes", "foo/ → foo")
 
     # _encode_payload
-    warn("_encode_payload кодирует только strings", "bytes/dict passed through")
+    warn("_encode_payload only encodes strings", "bytes/dict passed through")
 
     # matches()
-    warn("matches(): exact OR prefix", "foo matches 'foo', но 'foo' не matches 'foo/bar'")
+    warn("matches(): exact OR prefix", "foo matches 'foo' but 'foo' does not matches 'foo/bar'")
 
     # No lock on _nodes
-    warn("CustomNodeManager._nodes: НЕТ lock", "race на concurrent register/unregister")
+    warn("CustomNodeManager._nodes: NO lock", "race on concurrent register/unregister")
 
     # app._loop private access
-    warn("CustomNodeManager обращается к app._loop (private)", "хрупко, может сломаться")
+    warn("CustomNodeManager accesses app._loop(private)", "fragile, may break")
 
     # route_message
-    warn("route_message: итерация без lock", "race с unregister")
-    warn("handle_message raises → message 'handled'", "сообщение потеряно")
+    warn("route_message: iteration without lock", "race with unregister")
+    warn("handle_message raises → message 'handled'", "message lost")
 
 
 # =====================================================================
@@ -637,7 +639,7 @@ def check_custom_nodes() -> None:
 
 
 async def check_resource_cleanup() -> None:
-    """Проверка resource cleanup."""
+    """Check resource cleanup."""
     logger.info("\n=== 12. Resource Cleanup ===")
 
     # create_task auto-cleanup
@@ -647,7 +649,7 @@ async def check_resource_cleanup() -> None:
         await asyncio.sleep(0.01)
 
     task = light.create_task(quick_task(), name="test")
-    check("create_task добавляет в _bg_tasks", task in light._bg_tasks)
+    check("create_task is added to _bg_tasks", task in light._bg_tasks)
 
     await asyncio.sleep(0.05)
     check("Task auto-removed after done", task not in light._bg_tasks)
@@ -661,15 +663,15 @@ async def check_resource_cleanup() -> None:
 
     t1 = light.create_task(long_task(), name="t1")
     t2 = light.create_task(long_task(), name="t2")
-    check("2 tasks созданы", len(light._bg_tasks) == 2)
+    check("2 tasks created", len(light._bg_tasks) == 2)
 
     await light.cancel_all_tasks()
-    check("cancel_all_tasks отменил все", len(light._bg_tasks) == 0)
+    check("cancel_all_tasks canceled all", len(light._bg_tasks) == 0)
     check("t1 cancelled", t1.cancelled())
     check("t2 cancelled", t2.cancelled())
 
     # Un-awaited coroutine
-    warn("set()/publish() без await ничего не делают", "это корутины — всегда await-ите")
+    warn("set()/publish() without await do nothing", "these are coroutines - always await")
 
     # Driver disconnect
     driver = MockHardwareDriver()
@@ -677,7 +679,7 @@ async def check_resource_cleanup() -> None:
     await driver.disconnect()
     check("Driver disconnect OK", not driver.connected)
 
-    warn("Driver disconnect exceptions swallowed", "логируется как warning")
+    warn("Driver disconnect exceptions swallowed", "logs as warning")
 
 
 # =====================================================================
@@ -686,25 +688,25 @@ async def check_resource_cleanup() -> None:
 
 
 def check_error_handling() -> None:
-    """Проверка error handling."""
+    """Checking error handling."""
     logger.info("\n=== 13. Error Handling ===")
 
     # Debug mode
     from kamio.core.handlers import DeviceHandler
 
-    check("DeviceHandler имеет debug параметр", True, "debug=True re-raises exceptions")
+    check("DeviceHandler has a debug parameter", True, "debug=True re-raises exceptions")
 
     # Error ACK
-    warn("Error ACK send failure: logged but swallowed", "оригинальная ошибка потеряна")
+    warn("Error ACK send failure: logged but swallowed", "original error is lost")
 
     # Unknown envelope type
     warn("Unknown envelope type: silently ignored (no log)", "")
 
     # Invalid envelope
-    warn("from_json: все ошибки → None", "трудно различить типы ошибок")
+    warn("from_json: all errors → None", "difficult to distinguish between types of errors")
 
     # Driver execute failure
-    warn("Driver execute failure: in-memory update skipped", "логируется, не re-raise")
+    warn("Driver execute failure: in-memory update skipped", "logged, not re-raise")
 
     # Unknown/non-writable fields
     warn("Unknown/non-writable fields: DEBUG log, silently ignored", "")
@@ -716,14 +718,14 @@ def check_error_handling() -> None:
 
 
 def check_thread_safety() -> None:
-    """Проверка thread safety."""
+    """Checking thread safety."""
     logger.info("\n=== 14. Thread Safety ===")
 
-    # EchoCache: lock-free OrderedDict (set/dict ops атомарны под GIL,
-    # безопасны из event loop и worker-потоков без threading.Lock)
+    # EchoCache: lock-free OrderedDict (set/dict ops are atomic under GIL,
+    # safe from event loop and worker threads without threading.Lock)
     light = ProdLight()
     check("_echo_cache — EchoCache", isinstance(light._echo_cache, EchoCache))
-    check("EchoCache без lock (lock-free)", not hasattr(light._echo_cache, "_lock"))
+    check("EchoCache without lock (lock-free)", not hasattr(light._echo_cache, "_lock"))
 
     # StateManager RLock
     from kamio.core.state import StateManager
@@ -731,21 +733,21 @@ def check_thread_safety() -> None:
     sm = StateManager()
     check("StateManager _state_lock — RLock", hasattr(sm, "_state_lock"))
 
-    # Correlation: чистый asyncio (без threading.RLock — только event loop)
+    # Correlation: pure asyncio (no threading.RLock - only event loop)
     from kamio.core.correlation import BaseCorrelationManager
 
     cm = BaseCorrelationManager()
-    check("Correlation без threading.RLock", not hasattr(cm, "_lock"))
+    check("Correlation without threading.RLock", not hasattr(cm, "_lock"))
 
     # _bg_tasks not thread-safe
-    warn("_bg_tasks set: НЕ thread-safe", "но likely только event loop access")
+    warn("_bg_tasks set: NOT thread-safe", "but likely only event loop access")
 
     # PriorityRegistry RLock
     pr = PriorityRegistry()
-    check("PriorityRegistry имеет _lock", hasattr(pr, "_lock"))
+    check("PriorityRegistry has _lock", hasattr(pr, "_lock"))
 
     # Sync callbacks block
-    warn("Sync EventBus callbacks блокируют event loop", "используйте async")
+    warn("Sync EventBus callbacks block event loop", "use async")
 
 
 # =====================================================================
@@ -754,35 +756,35 @@ def check_thread_safety() -> None:
 
 
 def check_performance() -> None:
-    """Проверка performance."""
+    """Checking performance."""
     logger.info("\n=== 15. Performance ===")
 
     # Echo cache
     light = ProdLight()
     check(f"Echo cache limit = {light._echo_cache._limit}", light._echo_cache._limit == 4096)
-    warn("Echo cache 4096: при >4096 state changes echo suppression fails", "")
+    warn("Echo cache 4096: when >4096 state changes echo suppression fails", "")
 
     # ACK cache
     from kamio.core.mqtt_connection import _ACK_CACHE_LIMIT
 
     check(f"ACK cache limit = {_ACK_CACHE_LIMIT}", _ACK_CACHE_LIMIT == 1024)
-    warn("ACK cache 1024: при >1024 early ACKs теряются", "")
+    warn("ACK cache 1024: at >1024 early ACKs are lost", "")
 
     # Pending requests
     from kamio.core.correlation import BaseCorrelationManager
 
     cm = BaseCorrelationManager(max_pending=1000)
     check(f"max_pending = {cm._max_pending}", cm._max_pending == 1000)
-    warn("max_pending: при превышении → RuntimeError", "backpressure")
+    warn("max_pending: if exceeded → RuntimeError", "backpressure")
 
     # PriorityRegistry binary search
     check("PriorityRegistry: binary search insertion", True, "O(log n) search, O(n) insert")
 
     # Telemetry grouping
-    check("Telemetry: опрос задаётся устройством", True, "явная задача опроса")
+    check("Telemetry: polling is set by the device", True, "explicit polling task")
 
     # Snapshot copy
-    warn("list() возвращает snapshot copy", "O(n) на каждый dispatch")
+    warn("list() returns snapshot copy", "O(n) for each dispatch")
 
 
 # =====================================================================
@@ -791,29 +793,29 @@ def check_performance() -> None:
 
 
 def check_security() -> None:
-    """Проверка security."""
+    """Security check."""
     logger.info("\n=== 16. Security ===")
 
     # TLS
-    warn("TLS: ssl.create_default_context() использует system CA", "проверьте на Windows/Linux")
+    warn("TLS: ssl.create_default_context() uses system CA", "check on Windows/Linux")
 
     # cert_reqs
-    warn("cert_reqs=CERT_NONE отключает verification", "НЕ используйте в production!")
+    warn("cert_reqs=CERT_NONE disables verification", "DO NOT use in production!")
 
     # check_hostname
-    warn("check_hostname must be False BEFORE CERT_NONE", "иначе ValueError")
+    warn("check_hostname must be False BEFORE CERT_NONE", "else ValueError")
 
     # tls_version
-    warn("tls_version создаёт НОВЫЙ context, теряя настройки", "re-applied в коде, но хрупко")
+    warn("tls_version creates a NEW context, losing settings", "re-applied in code, but fragile")
 
     # Username/password
-    warn("Empty password: gmqtt может не обработать None", "проверьте явно")
+    warn("Empty password: gmqtt may not handle None", "check explicitly")
 
     # client_id
-    warn("Empty client_id → random ID", "не можете предсказать ID для ACL")
+    warn("Empty client_id → random ID", "can't predict ID for ACL")
 
     # Env vars in config
-    warn("Env vars могут содержать secrets (passwords)", "не логируйте!")
+    warn("Env vars can contain secrets (passwords)", "don't log!")
 
 
 # =====================================================================
@@ -822,19 +824,19 @@ def check_security() -> None:
 
 
 def check_monitoring() -> None:
-    """Проверка monitoring.
+    """Check monitoring.
 
-    Для журнала событий с ротацией подключите плагин к приложению::
+    For a rotating event log, connect the plugin to the application::
 
         from kamio.plugins.builtin import LoggingPlugin
 
         await app.load_plugin(
-            LoggingPlugin,
+            LoggingPlugin
             config={"file": "kamio_events.log", "level": "INFO", "backup_count": 3},
         )
 
-    Логгер устройства: ``Kamio.device.<device_type>`` (имя класса в нижнем
-    регистре); логгер MQTT-обработчика: ``Kamio.handler.<device_id>``.
+    Device logger: ``Kamio.device.<device_type>`` (class name in lower
+    register); MQTT handler logger: ``Kamio.handler.<device_id>``.
     """
     logger.info("\n=== 17. Monitoring ===")
 
@@ -854,7 +856,7 @@ def check_monitoring() -> None:
     check("MetricsPlugin get_metrics", hasattr(mp, "get_metrics"))
     check("MetricsPlugin reset", hasattr(mp, "reset"))
 
-    # Events для мониторинга
+    # Events for monitoring
     monitorable_events = [
         "device_state_changed",
         "device_command_executed",
@@ -866,14 +868,14 @@ def check_monitoring() -> None:
         "hot_reload_error",
     ]
     for evt in monitorable_events:
-        check(f"Event '{evt}' для мониторинга", True)
+        check(f"Event '{evt}' for monitoring", True)
 
-    warn("Настройте logging level WARNING+ для production", "DEBUG — слишком много")
-    warn("MetricsPlugin: counters в памяти", "перезагрузка → потеря данных")
+    warn("Set up logging level WARNING+ for production", "DEBUG - too much")
+    warn("MetricsPlugin: counters in memory", "reload → data loss")
 
 
 # =====================================================================
-# Главный цикл
+# Main loop
 # =====================================================================
 
 
@@ -903,20 +905,20 @@ async def main():
     await check_event_bus()
     await check_resource_cleanup()
 
-    # Итог
+    # Bottom line
     logger.info("\n" + "=" * 60)
-    logger.info(f"РЕЗУЛЬТАТ:")
+    logger.info(f"RESULT:")
     logger.info(f"  ✓ Passed:    {checks_passed}")
     logger.info(f"  ✗ Failed:    {checks_failed}")
     logger.info(f"  ⚠️  Warnings: {warnings_count}")
     logger.info("=" * 60)
 
     if checks_failed > 0:
-        logger.error("❌ ЕСТЬ FAILURES — исправьте перед production!")
+        logger.error("❌ THERE ARE FAILURES - fix them before production!")
     else:
-        logger.info("✅ Все обязательные проверки пройдены!")
+        logger.info("✅ All mandatory checks have been passed!")
         if warnings_count > 0:
-            logger.info(f"   {warnings_count} предупреждений — рекомендуется проверить.")
+            logger.info(f"   {warnings_count} warnings - it is recommended to check.")
 
     return checks_failed
 

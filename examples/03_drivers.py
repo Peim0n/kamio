@@ -1,24 +1,25 @@
 """
-03 — Драйверы оборудования
+03 - Hardware Drivers
 ==========================
 
-Демонстрирует все типы драйверов, доступных в kamio, и способы их
-использования с устройствами.
+Demonstrates all types of drivers available in kamio and how to use them
+use with devices.
 
-Запуск (требуется MQTT-брокер на localhost:1883)::
+Run (requires MQTT broker on localhost:1883)::
 
     python examples/03_drivers.py
 
-Что демонстрирует:
-    - MockHardwareDriver с симуляцией задержки и сбоев (рабочий демо-режим)
+What it demonstrates:
+    - MockHardwareDriver with simulation of delay and failures (working demo mode)
     - TelnetDriver, UDPDriver, ModbusTCPDriver, SerialDriver,
-      HTTPDeviceDriver, GPIOChipDriver (комментированные примеры)
-    - Вызов driver.read() и driver.execute() через устройство
-    - Прямой вызов driver.read() / driver.execute() вне устройства
-    - Асинхронный контекстный менеджер (async with driver:)
-    - Передача драйвера в конструктор Device(driver=...)
-    - handle_state() и handle_command() с драйвером
+      HTTPDeviceDriver, GPIOChipDriver (commented examples)
+    - Call driver.read() and driver.execute() through the device
+    - Direct call to driver.read() / driver.execute() outside the device
+    - Asynchronous context manager (async with driver:)
+    - Passing the driver to the Device(driver=...) constructor
+    - handle_state() and handle_command() with driver
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -28,8 +29,8 @@ from typing import Any
 from kamio import KamioApp, Device, command, state, telemetry
 from kamio.drivers.mock import MockHardwareDriver
 
-# Остальные драйверы импортируем для документации в комментариях.
-# В реальном коде раскомментируйте нужный импорт и используйте его.
+# We import the remaining drivers for documentation in the comments.
+# In real code, uncomment the import you want and use it.
 # from kamio.drivers.telnet import TelnetDriver
 # from kamio.drivers.udp import UDPDriver
 # from kamio.drivers.modbus import ModbusTCPDriver
@@ -45,40 +46,41 @@ logger = logging.getLogger("drivers_demo")
 
 
 # =====================================================================
-# Устройство с драйвером
+# Device with driver
 # =====================================================================
+
 
 class ClimateController(Device):
     """
-    Климат-контроллер с датчиком температуры и управляемым реле.
+    Climate controller with temperature sensor and controlled relay.
 
-    Драйвер отвечает за чтение сенсора и выполнение команд на оборудовании.
-    Поля telemetry читаются из драйвера, поля state — управляемые.
+    The driver is responsible for reading the sensor and executing commands on the hardware.
+    Telemetry fields are read from the driver, state fields are managed.
     """
 
-    # --- Телеметрия (явно читается из драйвера) ---
-    temperature: float = telemetry(default=0.0, unit="°C", description="Температура")
-    humidity: float = telemetry(default=0.0, unit="%", description="Влажность")
+    # --- Telemetry (explicitly read from the driver) ---
+    temperature: float = telemetry(default=0.0, unit="°C", description="Temperature")
+    humidity: float = telemetry(default=0.0, unit="%", description="Humidity")
 
-    # --- Состояние (управляемое, записывается через драйвер) ---
-    relay_on: bool = state(default=False, writable=True, description="Состояние реле")
-    fan_speed: int = state(default=0, min=0, max=100, writable=True, description="Скорость вентилятора")
+    # --- State (controlled, written through the driver) ---
+    relay_on: bool = state(default=False, writable=True, description="Relay state")
+    fan_speed: int = state(default=0, min=0, max=100, writable=True, description="Fan speed")
 
     @command
     async def emergency_stop(self):
-        """Аварийная остановка: выключить реле и вентилятор."""
+        """Emergency stop: switch off relay and fan."""
         await self.relay_on.set(False)
         await self.fan_speed.set(0)
-        # self.node привязывается KamioApp при старте; у standalone-устройства
-        # (без приложения) его нет — берём безопасный идентификатор.
+        # self.node is bound by KamioApp at startup; for a standalone device
+        # (without an application) it doesn’t exist - take a secure identifier.
         device_id = self.node.device_id if self.node else "standalone"
-        logger.warning(f"Аварийная остановка на устройстве {device_id}")
+        logger.warning(f"Emergency stop on device {device_id}")
         return {"relay_on": False, "fan_speed": 0}
 
     async def on_start(self, node):
-        """Вызывается после старта узла устройства."""
+        """Called after the device node has started."""
         await super().on_start(node)
-        logger.info(f"ClimateController '{node.device_id}' запущен")
+        logger.info(f"ClimateController '{node.device_id}' started")
         if self.driver is not None:
             self.create_task(self.poll, name="climate-poll", restart=True)
 
@@ -96,40 +98,40 @@ class ClimateController(Device):
 
 
 # =====================================================================
-# Примеры создания драйверов (комментированные)
+# Examples of creating drivers (commented)
 # =====================================================================
 #
-# --- TelnetDriver — для legacy-оборудования по Telnet ---
+# --- TelnetDriver - for legacy equipment via Telnet ---
 #
 #   driver = TelnetDriver(
 #       host="192.168.1.100",
-#       port=23,                # стандартный Telnet-порт
-#       timeout=5.0,            # таймаут чтения/записи (сек)
+#       port=23, # standard Telnet port
+#       timeout=5.0, # read/write timeout (sec)
 #       max_reconnect_attempts=3,
 #   )
-#   # Транспортные команды: send / request с params["payload"];
-#   # "\n" в конце строки и разбор ответа делает сам драйвер.
+#   # Transport commands: send / request with params["payload"];
+#   # "\n" at the end of the line and the driver itself parses the response.
 #   # execute("request", {"payload": "reboot"})
 #   # read("status", {"payload": "show status"})
 #
-# --- UDPDriver — для датчиков и устройств по UDP ---
+# --- UDPDriver - for sensors and devices via UDP ---
 #
 #   driver = UDPDriver(
 #       host="192.168.1.50",
 #       port=5000,
 #       timeout=1.0,
-#       local_port=0,           # 0 = ОС выберет свободный порт
+#       local_port=0, # 0 = OS will choose a free port
 #   )
-#   # execute("send", {"payload": "PWR ON"})            # одна датаграмма
+#   # execute("send", {"payload": "PWR ON"}) # one datagram
 #   # execute("request", {"payload": b"\x01\x03", "read_bytes": 64})
 #   # read("temperature", {"payload": "GET TEMP", "read_bytes": 1024})
 #
-# --- ModbusTCPDriver — для ПЛК и промышленных контроллеров ---
+# --- ModbusTCPDriver - for PLCs and industrial controllers ---
 #
 #   driver = ModbusTCPDriver(
 #       host="192.168.1.200",
-#       port=502,               # стандартный Modbus TCP-порт
-#       unit_id=1,              # адрес slave-устройства
+#       port=502, # standard Modbus TCP port
+#       unit_id=1, # slave device address
 #       timeout=1.0,
 #       reconnect_attempts=1,
 #   )
@@ -137,18 +139,18 @@ class ClimateController(Device):
 #   # execute("write_register", {"address": 10, "value": 42})
 #   # execute("write_coil", {"address": 5, "value": True})
 #
-# --- SerialDriver — для RS-232 / RS-485 (требует pyserial) ---
+# --- SerialDriver - for RS-232 / RS-485 (requires pyserial) ---
 #
 #   driver = SerialDriver(
-#       port="/dev/ttyUSB0",    # или "COM3" на Windows
+#       port="/dev/ttyUSB0", # or "COM3" on Windows
 #       baudrate=9600,
 #       timeout=1.0,
-#       read_limit=4096,        # макс. байт на одно чтение
+#       read_limit=4096, # max. byte per read
 #   )
-#   # execute("request", {"payload": "SET TEMP 25"})   # запись + одна строка ответа
+#   # execute("request", {"payload": "SET TEMP 25"}) # write + one response line
 #   # read("pressure", {"payload": "GET PRESS"})
 #
-# --- HTTPDeviceDriver — для REST API и IP-камер (требует aiohttp) ---
+# --- HTTPDeviceDriver - for REST API and IP cameras (requires aiohttp) ---
 #
 #   driver = HTTPDeviceDriver(
 #       base_url="http://192.168.1.80/api",
@@ -158,7 +160,7 @@ class ClimateController(Device):
 #   # read("status", {"path": "/device/status"})
 #   # execute("post", {"path": "/device/reboot", "json": {"delay": 5}})
 #
-# --- GPIOChipDriver — для GPIO через libgpiod (требует gpiod, только Linux) ---
+# --- GPIOChipDriver - for GPIO via libgpiod (requires gpiod, Linux only) ---
 #
 #   driver = GPIOChipDriver(
 #       chip_path="/dev/gpiochip4",
@@ -168,63 +170,65 @@ class ClimateController(Device):
 
 
 # =====================================================================
-# Демонстрация прямого использования драйвера (без устройства)
+# Demonstration of direct use of the driver (without device)
 # =====================================================================
+
 
 async def demo_standalone_driver():
     """
-    Показывает, что драйвер можно использовать напрямую — без Device и KamioApp.
+    Indicates that the driver can be used directly - without Device and KamioApp.
 
-    Это удобно для тестирования оборудования и отладки протокола.
-    Здесь используется асинхронный контекстный менеджер (async with),
-    который автоматически вызывает connect() и disconnect().
+    This is convenient for testing equipment and debugging the protocol.
+    The asynchronous context manager is used here (async with),
+    which automatically calls connect() and disconnect().
     """
-    logger.info("=== Демонстрация: прямой вызов драйвера ===")
+    logger.info("=== Demo: calling the driver directly ===")
 
-    # Создаём mock-драйвер с симуляцией задержки 10-50 мс и без сбоев
+    # We create a mock driver with simulated latency of 10-50 ms and without failures
     driver = MockHardwareDriver(
         latency_range=(0.01, 0.05),
         failure_rate=0.0,
         initial_state={"temperature": 23.5, "humidity": 45.0, "relay": False},
     )
 
-    # Асинхронный контекстный менеджер: __aenter__ вызывает connect(),
-    # __aexit__ — disconnect(). Это гарантирует освобождение ресурсов.
+    # Asynchronous context manager: __aenter__ calls connect(),
+    # __aexit__ - disconnect(). This ensures that resources are freed.
     async with driver:
-        # Чтение значения сенсора напрямую через драйвер
+        # Reading the sensor value directly through the driver
         temp = await driver.read("temperature")
-        logger.info(f"Прямое чтение temperature: {temp} °C")
+        logger.info(f"Direct reading temperature: {temp} °C")
 
         hum = await driver.read("humidity")
-        logger.info(f"Прямое чтение humidity: {hum} %")
+        logger.info(f"Direct reading humidity: {hum} %")
 
-        # Выполнение команды напрямую через драйвер
-        # MockHardwareDriver распознаёт команды вида "set_<field>"
+        # Executing commands directly through the driver
+        # MockHardwareDriver recognizes commands like "set_<field>"
         result = await driver.execute("set_relay", {"value": True})
-        logger.info(f"Прямой execute set_relay: {result}")
+        logger.info(f"Direct execute set_relay: {result}")
 
-        # Проверяем, что состояние изменилось
+        # Checking that state has changed
         relay_val = await driver.read("relay")
-        logger.info(f"Реле после команды: {relay_val}")
+        logger.info(f"Relay after commands: {relay_val}")
 
-    logger.info("Драйвер автоматически отключён через контекстный менеджер\n")
+    logger.info("The driver is automatically disconnected via the context manager\n")
 
 
 # =====================================================================
-# Демонстрация симуляции сбоев
+# Crash simulation demonstration
 # =====================================================================
+
 
 async def demo_failure_simulation():
     """
-    Показывает симуляцию сбоев через failure_rate.
+    Shows simulation of failures via failure_rate.
 
-    MockHardwareDriver с failure_rate > 0 случайным образом генерирует
-    ConnectionError при connect() и RuntimeError при read()/execute().
-    Это полезно для тестирования отказоустойчивости вашего кода.
+    MockHardwareDriver with failure_rate > 0 randomly generates
+    ConnectionError with connect() and RuntimeError with read()/execute().
+    This is useful for testing the fault tolerance of your code.
     """
-    logger.info("=== Демонстрация: симуляция сбоев ===")
+    logger.info("=== Demo: Failure Simulation ===")
 
-    # failure_rate=0.3 — 30% операций завершатся ошибкой
+    # failure_rate=0.3 - 30% of operations will fail
     driver = MockHardwareDriver(
         latency_range=(0.01, 0.02),
         failure_rate=0.3,
@@ -239,42 +243,43 @@ async def demo_failure_simulation():
         try:
             val = await driver.read("sensor")
             successes += 1
-            logger.info(f"  Попытка {i + 1}: успешно, sensor={val}")
+            logger.info(f"  Attempt {i + 1}: successful, sensor={val}")
         except RuntimeError as e:
             failures += 1
-            logger.info(f"  Попытка {i + 1}: сбой — {e}")
+            logger.info(f"  Attempt {i + 1}: failed - {e}")
 
     await driver.disconnect()
-    logger.info(f"Итого: успехов={successes}, сбоев={failures}\n")
+    logger.info(f"Total: successes={successes}, failures={failures}\n")
 
 
 # =====================================================================
-# Основная демонстрация: устройство + драйвер + MQTT
+# Basic demo: device + driver + MQTT
 # =====================================================================
+
 
 async def main():
     """
-    Полный демо-цикл:
-    1. Прямое использование драйвера (без MQTT)
-    2. Симуляция сбоев
-    3. Устройство с драйвером через KamioApp и MQTT
+    Full demo cycle:
+    1. Direct use of driver (no MQTT)
+    2. Failure simulation
+    3. Device with driver via KamioApp and MQTT
     """
-    # --- Часть 1: прямой вызов драйвера ---
+    # --- Part 1: Direct Driver Call ---
     await demo_standalone_driver()
 
-    # --- Часть 2: симуляция сбоев ---
+    # --- Part 2: Failure Simulation ---
     await demo_failure_simulation()
 
-    # --- Часть 3: устройство с драйвером через KamioApp ---
-    logger.info("=== Демонстрация: устройство + драйвер + MQTT ===")
+    # --- Part 3: device with driver via KamioApp ---
+    logger.info("=== Demo: device + driver + MQTT ===")
 
     app = KamioApp(mqtt_broker="mqtt://localhost:1883", client_id="drivers_demo")
 
-    # Создаём mock-драйвер для климат-контроллера.
-    # initial_state задаёт значения, которые драйвер будет возвращать
-    # при read() для полей telemetry.
-    # MockHardwareDriver владеет только set_<field>; остальные команды
-    # (emergency_stop) получают NotImplementedError и уходят в @command.
+    # We create a mock driver for the climate controller.
+    # initial_state specifies the values that the driver will return
+    # when read() for telemetry fields.
+    # MockHardwareDriver only owns set_<field>; other commands
+    # (emergency_stop) receive NotImplementedError and go to @command.
     climate_driver = MockHardwareDriver(
         latency_range=(0.01, 0.05),
         failure_rate=0.0,
@@ -284,66 +289,69 @@ async def main():
         },
     )
 
-    # Регистрируем устройство, передавая драйвер в конструктор.
-    # KamioApp вызовет driver.connect() в on_init() автоматически.
+    # We register the device by passing the driver to the constructor.
+    # KamioApp will call driver.connect() in on_init() automatically.
     climate = await app.add_device(
         "climate_1",
         ClimateController,
         driver=climate_driver,
     )
 
-    # Запускаем приложение (подключение к MQTT-брокеру)
+    # Start the application (connection to the MQTT broker)
     await app.start()
 
-    # --- Чтение через драйвер (вызывается автоматически для telemetry) ---
-    # Устройство запускает явный опрос драйвера при старте.
-    # Но мы также можем прочитать значение напрямую:
+    # --- Reading via driver (called automatically for telemetry) ---
+    # The device starts an explicit driver poll at startup.
+    # But we can also read the value directly:
     temp_raw = await climate_driver.read("temperature")
-    logger.info(f"Драйвер вернул temperature: {temp_raw}")
+    logger.info(f"The driver returned temperature: {temp_raw}")
 
-    # --- Запись состояния через handle_state (вызывает driver.execute) ---
-    # handle_state проверяет writable-поля, валидирует значения,
-    # затем вызывает driver.execute("set_<field>", {"value": ...}).
-    # MockHardwareDriver распознаёт префикс "set_" и обновляет свой state.
+    # --- Writing state via handle_state (calls driver.execute) ---
+    # handle_state checks writable fields, validates values,
+    # then calls driver.execute("set_<field>", {"value": ...}).
+    # MockHardwareDriver recognizes the "set_" prefix and updates its state.
     applied = await climate.handle_state({"relay_on": True, "fan_speed": 75})
-    logger.info(f"handle_state применил: {applied}")
-    logger.info(f"Текущее состояние: relay_on={climate.relay_on.get()}, fan_speed={climate.fan_speed.get()}")
+    logger.info(f"handle_state applied: {applied}")
+    logger.info(
+        f"Current state: relay_on={climate.relay_on.get()}, fan_speed={climate.fan_speed.get()}"
+    )
 
-    # --- Вызов команды через handle_command ---
-    # handle_command сначала пытается выполнить команду через драйвер
-    # (driver.execute(method_name, params)); на NotImplementedError — через @command-метод.
+    # --- Calling commands via handle_command ---
+    # handle_command first tries to execute the command through the driver
+    # (driver.execute(method_name, params)); to NotImplementedError - via the @command method.
     result = await climate.handle_command("emergency_stop", {})
-    logger.info(f"Команда emergency_stop: {result}")
+    logger.info(f"Command emergency_stop: {result}")
 
-    # --- Прямой вызов driver.execute() ---
-    # Можно вызывать драйвер напрямую из любого места кода:
+    # --- Direct call to driver.execute() ---
+    # You can call the driver directly from anywhere in the code:
     exec_result = await climate_driver.execute("set_fan_speed", {"value": 50})
-    logger.info(f"Прямой driver.execute('set_fan_speed'): {exec_result}")
+    logger.info(f"Direct driver.execute('set_fan_speed'): {exec_result}")
 
-    # Ждём немного, чтобы увидеть публикацию телеметрии в MQTT
-    logger.info("Ожидание 6 секунд для публикации телеметрии...")
+    # We are waiting a little to see the publication of telemetry in MQTT
+    logger.info("Waiting 6 seconds for telemetry to be published...")
     await asyncio.sleep(6)
 
-    # --- Останавливаем приложение ---
+    # --- Stop the application ---
     await app.stop()
-    logger.info("Демонстрация завершена")
+    logger.info("Demo complete")
 
 
 # =====================================================================
-# Демонстрация: driver.read() через устройство (handle_state → driver.read)
+# Demo: driver.read() via device (handle_state -> driver.read)
 # =====================================================================
+
 
 async def demo_driver_read_via_device():
     """
-    Показывает, что handle_state() вызывает driver.execute("set_<field>", ...),
-    а устройство явно вызывает driver.read() для телеметрии.
+    Shows that handle_state() calls driver.execute("set_<field>", ...),
+    and the device explicitly calls driver.read() for telemetry.
 
-    Когда устройство имеет драйвер, изменение writable state-поля через
-    handle_state() приводит к вызову driver.execute("set_<field>", {"value": ...}).
-    Если драйвер не реализует команду (NotImplementedError), изменение
-    применяется только в памяти устройства.
+    When the device has a driver, changing the writable state field via
+    handle_state() results in a call to driver.execute("set_<field>", {"value": ...}).
+    If the driver does not implement command (NotImplementedError), change
+    applies only to device memory.
     """
-    logger.info("=== Демонстрация: driver.read() через устройство ===")
+    logger.info("=== Demo: driver.read() via device ===")
 
     driver = MockHardwareDriver(
         latency_range=(0.01, 0.03),
@@ -351,42 +359,43 @@ async def demo_driver_read_via_device():
         initial_state={"temperature": 21.0, "humidity": 55.0, "relay_on": False},
     )
 
-    # Создаём устройство без KamioApp (для демонстрации прямого вызова)
+    # Creating a device without KamioApp (to demonstrate direct calling)
     device = ClimateController(driver=driver)
 
-    # Подключаем драйвер вручную (обычно это делает KamioApp в on_init)
+    # We connect the driver manually (usually KamioApp does this in on_init)
     await driver.connect()
-    logger.info(f"Драйвер подключён: connected={driver.connected}")
+    logger.info(f"Driver connected: connected={driver.connected}")
 
-    # handle_state вызывает driver.execute("set_relay_on", {"value": True})
-    # MockHardwareDriver распознаёт префикс "set_" и обновляет свой state dict.
-    # После успешного выполнения драйвером, значение применяется в памяти устройства.
+    # handle_state calls driver.execute("set_relay_on", {"value": True})
+    # MockHardwareDriver recognizes the "set_" prefix and updates its state dict.
+    # After successful execution by the driver, the value is applied to the device memory.
     applied = await device.handle_state({"relay_on": True, "fan_speed": 60})
-    logger.info(f"handle_state применил: {applied}")
-    logger.info(f"Драйвер state dict: {driver.state}")
-    logger.info(f"Устройство: relay_on={device.relay_on.get()}, fan_speed={device.fan_speed.get()}")
+    logger.info(f"handle_state applied: {applied}")
+    logger.info(f"Driver state dict: {driver.state}")
+    logger.info(f"Device: relay_on={device.relay_on.get()}, fan_speed={device.fan_speed.get()}")
 
-    # Проверяем, что драйвер действительно обновил своё состояние
+    # We check that the driver has actually updated its state
     relay_val = await driver.read("relay_on")
-    logger.info(f"driver.read('relay_on') после set_relay_on=True: {relay_val}")
+    logger.info(f"driver.read('relay_on') after set_relay_on=True: {relay_val}")
 
     await driver.disconnect()
-    logger.info("Демонстрация driver.read() через устройство завершена\n")
+    logger.info("Demonstration of driver.read() via device is complete\n")
 
 
 # =====================================================================
-# Демонстрация: driver.execute() через handle_command
+# Demo: driver.execute() via handle_command
 # =====================================================================
+
 
 async def demo_driver_execute_via_handle_command():
     """
-    Показывает маршрутизацию команд через handle_command к драйверу.
+    Shows the routing of commands via handle_command to the driver.
 
-    handle_command(method_name, params) сначала пытается выполнить команду
-    через driver.execute(method_name, params). Если драйвер не реализует
-    команду (NotImplementedError), выполняется @command-метод на устройстве.
+    handle_command(method_name, params) first tries to execute the command
+    via driver.execute(method_name, params). If the driver does not implement
+    command(NotImplementedError), the @command method is executed on the device.
     """
-    logger.info("=== Демонстрация: driver.execute() через handle_command ===")
+    logger.info("=== Demo: driver.execute() via handle_command ===")
 
     driver = MockHardwareDriver(
         latency_range=(0.01, 0.03),
@@ -397,38 +406,41 @@ async def demo_driver_execute_via_handle_command():
     await driver.connect()
 
     # handle_command("set_fan_speed", {"value": 80})
-    # Сначала драйвер получает "set_fan_speed" → обновляет state dict.
-    # MockHardwareDriver распознаёт "set_" и сохраняет значение.
+    # First the driver receives "set_fan_speed" → updates the state dict.
+    # MockHardwareDriver recognizes "set_" and saves the value.
     result = await device.handle_command("set_fan_speed", {"value": 80})
     logger.info(f"handle_command('set_fan_speed', {{'value': 80}}): {result}")
-    logger.info(f"Драйвер state: fan_speed={driver.state.get('fan_speed')}")
+    logger.info(f"Driver state: fan_speed={driver.state.get('fan_speed')}")
 
     # handle_command("emergency_stop", {})
-    # "emergency_stop" не входит в MockHardwareDriver.COMMANDS ("set_*") →
-    # BaseDriver кидает NotImplementedError до тела execute() → вызывается
-    # @command-метод устройства. Так же ведут себя все драйверы: каждый владеет
-    # только своими транспортными командами (Telnet/Serial/UDP: send/request).
+    # "emergency_stop" is not included in MockHardwareDriver.COMMANDS("set_*") →
+    # BaseDriver throws NotImplementedError before the body execute() → is called
+    # @command method of the device. All drivers behave the same way: everyone owns
+    # only with your transport commands (Telnet/Serial/UDP: send/request).
     result = await device.handle_command("emergency_stop", {})
     logger.info(f"handle_command('emergency_stop'): {result}")
-    logger.info(f"Устройство после emergency_stop: relay_on={device.relay_on.get()}, fan_speed={device.fan_speed.get()}")
+    logger.info(
+        f"Device after emergency_stop: relay_on={device.relay_on.get()}, fan_speed={device.fan_speed.get()}"
+    )
 
     await driver.disconnect()
-    logger.info("Демонстрация driver.execute() через handle_command завершена\n")
+    logger.info("Demonstration of driver.execute() via handle_command is complete\n")
 
 
 # =====================================================================
-# Демонстрация: async context manager (async with)
+# Demo: async context manager (async with)
 # =====================================================================
+
 
 async def demo_async_context_manager():
     """
-    Показывает использование драйвера как асинхронного контекстного менеджера.
+    Shows the use of the driver as an asynchronous context manager.
 
-    BaseDriver реализует __aenter__ (вызывает connect()) и __aexit__
-    (вызывает disconnect()). Это гарантирует освобождение ресурсов
-    даже при возникновении исключений внутри блока.
+    BaseDriver implements __aenter__ (calls connect()) and __aexit__
+    (calls disconnect()). This ensures that resources are freed
+    even when exceptions occur within the block.
     """
-    logger.info("=== Демонстрация: async context manager (async with) ===")
+    logger.info("=== Demo: async context manager (async with) ===")
 
     driver = MockHardwareDriver(
         latency_range=(0.01, 0.03),
@@ -436,21 +448,21 @@ async def demo_async_context_manager():
         initial_state={"temperature": 25.0, "humidity": 40.0},
     )
 
-    # async with автоматически вызывает connect() при входе
-    # и disconnect() при выходе (даже если произошло исключение)
+    # async with automatically calls connect() on login
+    # and disconnect() on exit (even if an exception occurred)
     async with driver:
-        logger.info(f"Внутри async with: connected={driver.connected}")
+        logger.info(f"Inside async with: connected={driver.connected}")
         temp = await driver.read("temperature")
-        logger.info(f"Чтение temperature внутри контекста: {temp}")
+        logger.info(f"Reading temperature inside context: {temp}")
 
-        # Выполнение команды внутри контекста
+        # Executing commands within a context
         result = await driver.execute("set_temperature", {"value": 26.5})
-        logger.info(f"execute('set_temperature') внутри контекста: {result}")
+        logger.info(f"execute('set_temperature') inside context: {result}")
 
-    # После выхода из блока disconnect() уже вызван
-    logger.info(f"После async with: connected={driver.connected}")
+    # After exiting the block, disconnect() is already called
+    logger.info(f"After async with: connected={driver.connected}")
 
-    # Демонстрация: исключение внутри блока не предотвращает disconnect()
+    # Demo: Exception inside block doesn't prevent disconnect()
     driver2 = MockHardwareDriver(
         latency_range=(0.01, 0.03),
         failure_rate=0.0,
@@ -458,30 +470,32 @@ async def demo_async_context_manager():
     )
     try:
         async with driver2:
-            logger.info(f"driver2 внутри контекста: connected={driver2.connected}")
-            raise ValueError("Тестовое исключение внутри async with")
+            logger.info(f"driver2 inside context: connected={driver2.connected}")
+            raise ValueError("Test exception inside async with")
     except ValueError as e:
-        logger.info(f"Исключение перехвачено: {e}")
-    logger.info(f"driver2 после исключения: connected={driver2.connected} (disconnect всё равно вызван)")
+        logger.info(f"Exception caught: {e}")
+    logger.info(
+        f"driver2 after exception: connected={driver2.connected} (disconnect is still called)"
+    )
 
-    logger.info("Демонстрация async context manager завершена\n")
+    logger.info("Async context manager demo complete\n")
 
 
 # =====================================================================
-# Демонстрация: обработка NotImplementedError
+# Demo: Handling NotImplementedError
 # =====================================================================
 
-# Драйвер, который не реализует некоторые команды (имитирует partial-драйвер)
+# A driver that does not implement some commands (simulates a partial driver)
 from kamio.drivers.base import BaseDriver as _BaseDriver
 
 
 class PartialDriver(_BaseDriver):
-    """Драйвер, который реализует только connect/disconnect, но не execute/read.
+    """A driver that only implements connect/disconnect, but not execute/read.
 
-    Имитирует ситуацию, когда драйвер оборудования не поддерживает
-    все команды. При вызове execute() или read() вызывает NotImplementedError.
-    Фреймворк Kamio корректно обрабатывает это: handle_state и handle_command
-    перехватывают NotImplementedError и применяют изменения в памяти устройства.
+    Simulates a situation where the hardware driver does not support
+    all commands. When execute() or read() is called, NotImplementedError is raised.
+    The Kamio framework handles this correctly: handle_state and handle_command
+    catch NotImplementedError and apply changes to device memory.
     """
 
     def __init__(self):
@@ -490,66 +504,68 @@ class PartialDriver(_BaseDriver):
 
     async def connect(self):
         self.connected = True
-        self.logger.info("PartialDriver подключён (без реального оборудования)")
+        self.logger.info("PartialDriver connected (no real hardware)")
 
     async def disconnect(self):
         self.connected = False
-        self.logger.info("PartialDriver отключён")
+        self.logger.info("PartialDriver disconnected")
 
     async def execute(self, command_name: str, params: dict) -> Any:
-        # Драйвер не поддерживает никаких команд — имитируем NotImplementedError
-        raise NotImplementedError(f"PartialDriver не реализует execute('{command_name}')")
+        # The driver does not support any commands - simulate NotImplementedError
+        raise NotImplementedError(f"PartialDriver does not implement execute('{command_name}')")
 
     async def read(self, field_name: str, params=None) -> Any:
-        raise NotImplementedError(f"PartialDriver не реализует read('{field_name}')")
+        raise NotImplementedError(f"PartialDriver does not implement read('{field_name}')")
 
 
 async def demo_not_implemented_error():
     """
-    Показывает поведение при NotImplementedError от драйвера.
+    Shows behavior when NotImplementedError is generated by the driver.
 
-    Когда driver.execute() вызывает NotImplementedError:
-    - handle_state() перехватывает исключение и применяет значение в памяти
-    - handle_command() перехватывает исключение и вызывает @command-метод
+    When driver.execute() raises NotImplementedError:
+    - handle_state() catches the exception and applies the value in memory
+    - handle_command() catches the exception and calls the @command method
 
-    Это позволяет использовать драйверы, которые реализуют только часть
-    функциональности (например, только чтение, но не запись).
+    This allows the use of drivers that implement only part of
+    functionality (for example, read only, not write).
     """
-    logger.info("=== Демонстрация: обработка NotImplementedError ===")
+    logger.info("=== Demo: handling NotImplementedError ===")
 
     driver = PartialDriver()
     device = ClimateController(driver=driver)
     await driver.connect()
 
-    # handle_state вызывает driver.execute("set_relay_on", {"value": True})
-    # Драйвер вызывает NotImplementedError → handle_state перехватывает
-    # и применяет значение в памяти устройства (fallback).
-    logger.info("Вызываем handle_state с PartialDriver (NotImplementedError ожидаем)...")
+    # handle_state calls driver.execute("set_relay_on", {"value": True})
+    # Driver raises NotImplementedError -> handle_state intercepts
+    # and applies the value in the device memory (fallback).
+    logger.info("Call handle_state with PartialDriver (NotImplementedError expected)...")
     applied = await device.handle_state({"relay_on": True, "fan_speed": 50})
-    logger.info(f"handle_state применил (fallback в память): {applied}")
-    logger.info(f"Устройство: relay_on={device.relay_on.get()}, fan_speed={device.fan_speed.get()}")
+    logger.info(f"handle_state applied (fallback to memory): {applied}")
+    logger.info(f"Device: relay_on={device.relay_on.get()}, fan_speed={device.fan_speed.get()}")
 
-    # handle_command("emergency_stop", {}) → driver.execute вызывает NotImplementedError
-    # → handle_command вызывает @command-метод emergency_stop на устройстве
-    logger.info("Вызываем handle_command('emergency_stop') с PartialDriver...")
+    # handle_command("emergency_stop", {}) → driver.execute raises NotImplementedError
+    # → handle_command calls the emergency_stop @command method on the device
+    logger.info("Call handle_command('emergency_stop') with PartialDriver...")
     result = await device.handle_command("emergency_stop", {})
-    logger.info(f"handle_command результат (через @command-метод): {result}")
-    logger.info(f"Устройство после emergency_stop: relay_on={device.relay_on.get()}, fan_speed={device.fan_speed.get()}")
+    logger.info(f"handle_command result (via @command method): {result}")
+    logger.info(
+        f"Device after emergency_stop: relay_on={device.relay_on.get()}, fan_speed={device.fan_speed.get()}"
+    )
 
     await driver.disconnect()
-    logger.info("Демонстрация NotImplementedError завершена\n")
+    logger.info("NotImplementedError demo finished\n")
 
 
 # =====================================================================
-# Демонстрация: driver disconnect с ошибкой
+# Demo: driver disconnect with error
 # =====================================================================
 
 
 class FaultyDisconnectDriver(_BaseDriver):
-    """Драйвер, у которого disconnect() всегда вызывает ошибку.
+    """A driver whose disconnect() always causes an error.
 
-    Имитирует ситуацию, когда оборудование не отвечает на команду
-    отключения (например, сетевое соединение уже разорвано).
+    Simulates a situation where the equipment does not respond to a command
+    disconnections (for example, the network connection has already been disconnected).
     """
 
     def __init__(self):
@@ -558,12 +574,12 @@ class FaultyDisconnectDriver(_BaseDriver):
 
     async def connect(self):
         self.connected = True
-        self.logger.info("FaultyDisconnectDriver подключён")
+        self.logger.info("FaultyDisconnectDriver is connected")
 
     async def disconnect(self):
-        # Имитируем ошибку при отключении (например, соединение уже разорвано)
+        # Simulate an error when disconnecting (for example, the connection is already closed)
         self.connected = False
-        raise ConnectionError("Оборудование не отвечает на disconnect")
+        raise ConnectionError("The equipment does not respond to disconnect")
 
     async def execute(self, command_name: str, params: dict) -> Any:
         return {"status": "ok"}
@@ -574,61 +590,62 @@ class FaultyDisconnectDriver(_BaseDriver):
 
 async def demo_driver_disconnect_error():
     """
-    Показывает обработку ошибок при disconnect() драйвера.
+    Shows error handling when disconnect() of the driver.
 
-    Если driver.disconnect() вызывает исключение, оно перехватывается
-    в on_stop() и логируется. Устройство корректно останавливается
-    даже если драйвер не смог отключиться чисто.
+    If driver.disconnect() throws an exception, it is caught
+    in on_stop() and logged. The device stops correctly
+    even if the driver was unable to shut down cleanly.
     """
-    logger.info("=== Демонстрация: driver disconnect с ошибкой ===")
+    logger.info("=== Demo: driver disconnect with error ===")
 
     driver = FaultyDisconnectDriver()
     device = ClimateController(driver=driver)
 
-    # Подключаем драйвер
+    # Connecting the driver
     await driver.connect()
-    logger.info(f"Драйвер подключён: connected={driver.connected}")
+    logger.info(f"Driver connected: connected={driver.connected}")
 
-    # Пытаемся отключить — драйвер вызовет ConnectionError
-    logger.info("Пытаемся disconnect (ожидается ConnectionError)...")
+    # We try to disconnect - the driver will raise a ConnectionError
+    logger.info("Trying to disconnect (expected ConnectionError)...")
     try:
         await driver.disconnect()
     except ConnectionError as e:
-        logger.warning(f"disconnect вызвал ошибку (ожидаемо): {e}")
+        logger.warning(f"disconnect caused an error (as expected): {e}")
 
-    # Даже при ошибке disconnect, connected сбрасывается в False
-    logger.info(f"После disconnect с ошибкой: connected={driver.connected}")
+    # Even with a disconnect error, connected is reset to False
+    logger.info(f"After disconnect with error: connected={driver.connected}")
 
-    # Демонстрация: async with также перехватывает ошибку disconnect
+    # Demo: async with also catches disconnect error
     driver2 = FaultyDisconnectDriver()
-    logger.info("Используем async with с FaultyDisconnectDriver...")
+    logger.info("Using async with with FaultyDisconnectDriver...")
     try:
         async with driver2:
-            logger.info(f"Внутри контекста: connected={driver2.connected}")
-        # __aexit__ вызовет disconnect() → ConnectionError
+            logger.info(f"Inside the context: connected={driver2.connected}")
+        # __aexit__ will call disconnect() -> ConnectionError
     except ConnectionError as e:
-        logger.warning(f"async with __aexit__ вызвал ошибку: {e}")
+        logger.warning(f"async with __aexit__ caused an error: {e}")
 
-    logger.info("Демонстрация driver disconnect с ошибкой завершена\n")
+    logger.info("Driver disconnect demo completed with error\n")
 
 
 # =====================================================================
-# Демонстрация: MockHardwareDriver state dict (set_ prefix commands)
+# Demo: MockHardwareDriver state dict (set_ prefix commands)
 # =====================================================================
+
 
 async def demo_mock_state_dict():
     """
-    Показывает, как MockHardwareDriver управляет своим state dict
-    через команды с префиксом "set_".
+    Shows how MockHardwareDriver manages its state dict
+    via commands with the prefix "set_".
 
-    MockHardwareDriver.execute() проверяет префикс "set_" в имени команды:
-    - "set_<field>" → обновляет self.state[field] = params["value"]
-    - другие команды → NotImplementedError (команду обрабатывает устройство)
+    MockHardwareDriver.execute() checks for the "set_" prefix in the commands name:
+    - "set_<field>" → updates self.state[field] = params["value"]
+    - other commands → NotImplementedError (command processes the device)
 
-    Это позволяет использовать MockHardwareDriver для тестирования
-    логики handle_state() и handle_command() без реального оборудования.
+    This allows you to use MockHardwareDriver for testing
+    handle_state() and handle_command() logic without real hardware.
     """
-    logger.info("=== Демонстрация: MockHardwareDriver state dict ===")
+    logger.info("=== Demo: MockHardwareDriver state dict ===")
 
     driver = MockHardwareDriver(
         latency_range=(0.0, 0.01),
@@ -642,53 +659,54 @@ async def demo_mock_state_dict():
     )
 
     await driver.connect()
-    logger.info(f"Начальный state dict: {driver.state}")
+    logger.info(f"Initial state dict: {driver.state}")
 
-    # Команда "set_relay_on" → обновляет state["relay_on"]
+    # Command "set_relay_on" → updates state["relay_on"]
     result = await driver.execute("set_relay_on", {"value": True})
     logger.info(f"execute('set_relay_on', {{'value': True}}): {result}")
     logger.info(f"state['relay_on'] = {driver.state['relay_on']}")
 
-    # Команда "set_fan_speed" → обновляет state["fan_speed"]
+    # Command "set_fan_speed" → updates state["fan_speed"]
     result = await driver.execute("set_fan_speed", {"value": 75})
     logger.info(f"execute('set_fan_speed', {{'value': 75}}): {result}")
     logger.info(f"state['fan_speed'] = {driver.state['fan_speed']}")
 
-    # Команда "set_temperature" → обновляет state["temperature"]
+    # Command "set_temperature" → updates state["temperature"]
     result = await driver.execute("set_temperature", {"value": 23.5})
     logger.info(f"execute('set_temperature', {{'value': 23.5}}): {result}")
     logger.info(f"state['temperature'] = {driver.state['temperature']}")
 
-    # Команда без префикса "set_" — не транспортная → NotImplementedError
+    # Command without the "set_" prefix is not transport → NotImplementedError
     try:
         await driver.execute("reboot", {})
     except NotImplementedError as e:
         logger.info(f"execute('reboot', {{}}): NotImplementedError ({e})")
 
-    # Чтение значений из state dict
+    # Reading values from state dict
     temp = await driver.read("temperature")
     logger.info(f"read('temperature'): {temp}")
 
     hum = await driver.read("humidity")
     logger.info(f"read('humidity'): {hum}")
 
-    # Чтение несуществующего поля → None
+    # Reading a non-existent field → None
     missing = await driver.read("nonexistent")
     logger.info(f"read('nonexistent'): {missing}")
 
-    # Итоговый state dict после всех операций
-    logger.info(f"Итоговый state dict: {driver.state}")
+    # Final state dict after all operations
+    logger.info(f"Final state dict: {driver.state}")
 
     await driver.disconnect()
-    logger.info("Демонстрация MockHardwareDriver state dict завершена\n")
+    logger.info("MockHardwareDriver state dict demo complete\n")
 
 
 # =====================================================================
-# Обновлённый главный цикл (вызывает все демонстрации)
+# Updated main loop (calls all demos)
 # =====================================================================
+
 
 async def main():
-    # --- Автономные демонстрации (без MQTT-брокера) ---
+    # --- Standalone demos (no MQTT broker) ---
     await demo_driver_read_via_device()
     await demo_driver_execute_via_handle_command()
     await demo_async_context_manager()
@@ -696,12 +714,12 @@ async def main():
     await demo_driver_disconnect_error()
     await demo_mock_state_dict()
 
-    # --- Демонстрация с MQTT-брокером (оригинальный код) ---
+    # --- Demo with MQTT broker (original code) ---
     app = KamioApp(mqtt_broker="mqtt://localhost:1883", client_id="drivers_demo")
 
-    # Создаём mock-драйвер для климат-контроллера.
-    # initial_state задаёт значения, которые драйвер будет возвращать
-    # при read() для полей telemetry.
+    # We create a mock driver for the climate controller.
+    # initial_state specifies the values that the driver will return
+    # when read() for telemetry fields.
     climate_driver = MockHardwareDriver(
         latency_range=(0.01, 0.05),
         failure_rate=0.0,
@@ -711,49 +729,51 @@ async def main():
         },
     )
 
-    # Регистрируем устройство, передавая драйвер в конструктор.
-    # KamioApp вызовет driver.connect() в on_init() автоматически.
+    # We register the device by passing the driver to the constructor.
+    # KamioApp will call driver.connect() in on_init() automatically.
     climate = await app.add_device(
         "climate_1",
         ClimateController,
         driver=climate_driver,
     )
 
-    # Запускаем приложение (подключение к MQTT-брокеру)
+    # Start the application (connection to the MQTT broker)
     await app.start()
 
-    # --- Чтение через драйвер (вызывается автоматически для telemetry) ---
-    # Устройство запускает явный опрос драйвера при старте.
-    # Но мы также можем прочитать значение напрямую:
+    # --- Reading via driver (called automatically for telemetry) ---
+    # The device starts an explicit driver poll at startup.
+    # But we can also read the value directly:
     temp_raw = await climate_driver.read("temperature")
-    logger.info(f"Драйвер вернул temperature: {temp_raw}")
+    logger.info(f"The driver returned temperature: {temp_raw}")
 
-    # --- Запись состояния через handle_state (вызывает driver.execute) ---
-    # handle_state проверяет writable-поля, валидирует значения,
-    # затем вызывает driver.execute("set_<field>", {"value": ...}).
-    # MockHardwareDriver распознаёт префикс "set_" и обновляет свой state.
+    # --- Writing state via handle_state (calls driver.execute) ---
+    # handle_state checks writable fields, validates values,
+    # then calls driver.execute("set_<field>", {"value": ...}).
+    # MockHardwareDriver recognizes the "set_" prefix and updates its state.
     applied = await climate.handle_state({"relay_on": True, "fan_speed": 75})
-    logger.info(f"handle_state применил: {applied}")
-    logger.info(f"Текущее состояние: relay_on={climate.relay_on.get()}, fan_speed={climate.fan_speed.get()}")
+    logger.info(f"handle_state applied: {applied}")
+    logger.info(
+        f"Current state: relay_on={climate.relay_on.get()}, fan_speed={climate.fan_speed.get()}"
+    )
 
-    # --- Вызов команды через handle_command ---
-    # handle_command сначала пытается выполнить команду через драйвер
-    # (driver.execute(method_name, params)), затем через @command-метод.
+    # --- Calling commands via handle_command ---
+    # handle_command first tries to execute the command through the driver
+    # (driver.execute(method_name, params)), then via the @command method.
     result = await climate.handle_command("emergency_stop", {})
-    logger.info(f"Команда emergency_stop: {result}")
+    logger.info(f"Command emergency_stop: {result}")
 
-    # --- Прямой вызов driver.execute() ---
-    # Можно вызывать драйвер напрямую из любого места кода:
+    # --- Direct call to driver.execute() ---
+    # You can call the driver directly from anywhere in the code:
     exec_result = await climate_driver.execute("set_fan_speed", {"value": 50})
-    logger.info(f"Прямой driver.execute('set_fan_speed'): {exec_result}")
+    logger.info(f"Direct driver.execute('set_fan_speed'): {exec_result}")
 
-    # Ждём немного, чтобы увидеть публикацию телеметрии в MQTT
-    logger.info("Ожидание 6 секунд для публикации телеметрии...")
+    # We are waiting a little to see the publication of telemetry in MQTT
+    logger.info("Waiting 6 seconds for telemetry to be published...")
     await asyncio.sleep(6)
 
-    # --- Останавливаем приложение ---
+    # --- Stop the application ---
     await app.stop()
-    logger.info("Демонстрация завершена")
+    logger.info("Demo complete")
 
 
 if __name__ == "__main__":

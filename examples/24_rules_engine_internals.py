@@ -1,48 +1,48 @@
 """
-24 — Rules Engine Internals (внутренности движка правил)
-=========================================================
+24 — Rules Engine Internals (internals of the rules engine)
+====================================================================================
 
-ГЛУБОКОЕ ПОГРУЖЕНИЕ для разработчиков фреймворка.
+DEEP DIVE for framework developers.
 
-RuleEngine — сердце автоматизации kamio.  Но его внутренности полны
-скрытых поведений: от обнаружения device-level правил через __qualname__
-до гонок при add_rule/remove_rule без блокировки.
+RuleEngine is the heart of kamio automation.  But his internals are full
+hidden behaviors: from detecting device-level rules via __qualname__
+before racing with add_rule/remove_rule without blocking.
 
-ПОДВОХИ И КРАЕВЫЕ СЛУЧАИ:
+Pitfalls and edge cases:
 
-    Обнаружение device-level правил:
-      1. _is_rule + "." в __qualname__ — device-level правило определяется
-         флагом _is_rule (ставит только @rule из kamio.device) и точкой
-         в __qualname__. Lambda без _is_rule device-level не станет.
-      2. Параметры: 0=без аргументов, 1=event, 2+=event+app.
-         Диспетчеризация по len(sig.parameters), не по типам.
+    Detection of device-level rules:
+      1. _is_rule + "." in __qualname__ - device-level rule is defined
+         flag _is_rule (sets only @rule from kamio.device) and a dot
+         in __qualname__. Lambda will not work without _is_rule device-level.
+      2. Parameters: 0=no arguments, 1=event, 2+=event+app.
+         Dispatch by len(sig.parameters), not by type.
 
     Interval rules:
-      3. Interval rules запускаются НЕМЕДЛЕННО, если engine уже running.
-         add_rule с interval при работающем engine → задача стартует сразу.
-      4. Rule с interval И fields: НИКОГДА не срабатывает как event-rule
-         (handle_device_update фильтрует по rule.interval is not None).
+      3. Interval rules run IMMEDIATELY if the engine is already running.
+         add_rule with interval when the engine is running → the task starts immediately.
+      4. Rule with interval AND fields: NEVER fires like event-rule
+         (handle_device_update filters by rule.interval is not None).
 
-    Блокировки и гонки:
-      5. remove_rule НЕ захватывает _lock — гонка с handle_device_update.
-      6. add_rule НЕ захватывает _lock — гонка с set_rules.
-      7. start()/stop() НЕ захватывают _lock — гонка с handle_device_update.
-      8. _rebuild_index вызывается в set_rules, но НЕ в add_rule/remove_rule
-         (add/remove обновляют индекс инкрементально).
+    Blocking and racing:
+      5. remove_rule does NOT grab _lock - race with handle_device_update.
+      6. add_rule does NOT capture _lock - race with set_rules.
+      7. start()/stop() DO NOT capture _lock - race with handle_device_update.
+      8. _rebuild_index is called in set_rules, but NOT in add_rule/remove_rule
+         (add/remove updates the index incrementally).
 
-    Поведение фильтрации:
-      9. Disabled rules молча пропускаются (нет логирования в handle_device_update).
-     10. Interval rules молча фильтруются в handle_device_update (interval is not None → continue).
-     11. Field filtering: правило срабатывает, если ЛЮБОЕ из watched fields
-         есть в snapshot (any(), не all()).
-     12. event.data — новая обёртка {device_id: {fields}} (shallow copy):
-         вложенные объекты — общие ссылки, верхний уровень — копия.
+    Filtering behavior:
+      9. Disabled rules are silently skipped (no logging in handle_device_update).
+     10. Interval rules are silently filtered in handle_device_update (interval is not None → continue).
+     11. Field filtering: the rule is triggered if ANY of the watched fields
+         is in snapshot (any(), not all()).
+     12. event.data - new wrapper {device_id: {fields}} (shallow copy):
+         nested objects are general links, the top level is a copy.
 
     Base class matching:
-     13. handle_device_update проверяет MRO базовых классов.
-         base_type может быть None (если base не Device) — пропускается.
+     13. handle_device_update checks the MRO of base classes.
+         base_type can be None (if base is not Device) - skipped.
 
-Запуск (БЕЗ MQTT-брокера)::
+Run (WITHOUT MQTT broker)::
 
     python examples/24_rules_engine_internals.py
 """
@@ -63,12 +63,12 @@ logger = logging.getLogger("example.24")
 
 
 # ============================================================================
-# Mock App для RuleEngine
+# Mock App for RuleEngine
 # ============================================================================
 
 
 class MockApp:
-    """Минимальный mock KamioApp для тестирования RuleEngine."""
+    """Minimal mock KamioApp for testing RuleEngine."""
 
     def __init__(self):
         self.rules = RuleEngine(self)
@@ -84,12 +84,12 @@ class MockApp:
 
 
 # ============================================================================
-# 1. Device-level rule detection: _is_rule + "." в __qualname__
+# 1. Device-level rule detection: _is_rule + "." in __qualname__
 # ============================================================================
 
 
 async def demo_device_level_detection():
-    """Device-level rule обнаруживается через _is_rule + "." в __qualname__."""
+    """Device-level rule is detected via _is_rule + "." in __qualname__."""
     print("\n--- 1. Device-level rule detection: '_is_rule' + '.' in __qualname__ ---")
 
     class MyDevice(Device):
@@ -98,28 +98,28 @@ async def demo_device_level_detection():
         async def on_power_change(self, event: RuleEvent, app):
             pass
 
-    # Метод класса имеет __qualname__ = "MyDevice.on_power_change"
-    # Содержит "." → обнаруживается как device-level
+    # The class method has __qualname__ = "MyDevice.on_power_change"
+    # Contains "." → detected as device-level
     method = MyDevice.on_power_change
-    assert "." in method.__qualname__, f"__qualname__ должен содержать '.': {method.__qualname__}"
+    assert "." in method.__qualname__, f"__qualname__ must contain '.': {method.__qualname__}"
 
-    # Декорируем как rule — это ставит _is_rule = True.
-    # ВАЖНО: _is_rule ставит ТОЛЬКО device-level @rule из kamio.device,
-    # app-level @app.rule его не ставит.
+    # Decorate as rule - this sets _is_rule = True.
+    # IMPORTANT: _is_rule sets ONLY device-level @rule from kamio.device,
+    # app-level @app.rule does not set it.
     from kamio.device import rule as rule_decorator
 
     decorated = rule_decorator(fields=["power"])(method)
     assert decorated._is_rule is True
     assert "." in decorated.__qualname__
-    print(f"  Метод класса: __qualname__='{decorated.__qualname__}' → device-level OK")
+    print(f"  Class method: __qualname__='{decorated.__qualname__}' → device-level OK")
 
-    # Lambda, вложенная в функцию, имеет __qualname__ с "<locals>." —
-    # точка в нём ЕСТЬ. Но у lambda нет _is_rule → она НЕ device-level.
-    # Детекция требует ВСЕ три условия, qualname — лишь эвристика "метода".
+    # Lambda nested within a function has __qualname__ with "<locals>." —
+    # there IS a point in it. But lambda does not have _is_rule → it is NOT device-level.
+    # Detection requires ALL three conditions, qualname is just a heuristic of the “method”.
     lambda_fn = lambda event, app: None
-    print(f"  Lambda: __qualname__='{lambda_fn.__qualname__}' → '.' есть, но _is_rule нет")
+    print(f"  Lambda: __qualname__='{lambda_fn.__qualname__}' → '.' yes, but _is_rule is not there")
 
-    # Проверка логики обнаружения из Rule.run():
+    # Checking detection logic from Rule.run():
     # is_device_level_rule = (
     #     device_instance is not None
     #     and getattr(self.func, "_is_rule", False)
@@ -132,9 +132,9 @@ async def demo_device_level_detection():
         and "." in getattr(decorated, "__qualname__", "")
     )
     assert is_device_level_method is True
-    print("  Метод с _is_rule + '.' в __qualname__ → is_device_level_rule=True")
+    print("  Method with _is_rule + '.' in __qualname__ → is_device_level_rule=True")
 
-    # Без device_instance — тоже не device-level (app-level путь).
+    # Without device_instance - also not device-level (app-level path).
     is_device_level_no_instance = (
         getattr(decorated, "_is_rule", False)
         and "." in getattr(decorated, "__qualname__", "")
@@ -144,13 +144,13 @@ async def demo_device_level_detection():
 
     is_device_level_lambda = (
         device_instance is not None
-        and getattr(lambda_fn, "_is_rule", False)  # False для lambda
+        and getattr(lambda_fn, "_is_rule", False)  # False for lambda
         and "." in getattr(lambda_fn, "__qualname__", "")
     )
     assert is_device_level_lambda is False
-    print("  Lambda без _is_rule → is_device_level_rule=False")
+    print("  Lambda without _is_rule → is_device_level_rule=False")
 
-    print("  OK: device-level detection через _is_rule + __qualname__ проверен")
+    print("  OK: device-level detection via _is_rule + __qualname__ checked")
 
 
 # ============================================================================
@@ -159,22 +159,22 @@ async def demo_device_level_detection():
 
 
 async def demo_parameter_count_dispatch():
-    """Диспетчеризация по количеству параметров: 0, 1, или 2+."""
+    """Dispatching by number of parameters: 0, 1, or 2+."""
     print("\n--- 2. Parameter count dispatch ---")
 
     app = MockApp()
 
     call_log: list[str] = []
 
-    # 0 параметров
+    # 0 parameters
     async def rule_zero():
         call_log.append("zero")
 
-    # 1 параметр
+    # 1 parameter
     async def rule_one(event: RuleEvent):
         call_log.append(f"one:{event.data}")
 
-    # 2 параметра
+    # 2 parameters
     async def rule_two(event: RuleEvent, app):
         call_log.append(f"two:{event.data}")
 
@@ -193,33 +193,33 @@ async def demo_parameter_count_dispatch():
         "zero",
         "one:{'power': True}",
         "two:{'power': True}",
-    ], f"Ожидали ['zero', 'one:...', 'two:...'], получили {call_log}"
+    ], f"Expected ['zero', 'one:...', 'two:...'], received {call_log}"
     print("  0 params -> rule_zero()")
     print("  1 param  -> rule_one(event)")
     print("  2 params -> rule_two(event, app)")
 
-    # ПРОВЕРКА: диспетчеризация по len(sig.parameters)
+    # CHECK: dispatch by len(sig.parameters)
     for rule, expected_count in [(Rule(rule_zero), 0), (Rule(rule_one), 1), (Rule(rule_two), 2)]:
         sig = inspect.signature(rule.func)
         param_count = len(sig.parameters)
         assert (
             param_count == expected_count
-        ), f"Ожидали {expected_count} параметров, получили {param_count}"
+        ), f"Expected {expected_count} parameters, received {param_count}"
 
-    # ПОДВОХ: 3+ параметров тоже вызывается как (event, app) — extra не передаётся
+    # THE CATCH: 3+ parameters are also called as (event, app) - extra is not passed
     async def rule_three(event: RuleEvent, app, extra=None):
         call_log.append(f"three:{event.data}")
 
     call_log.clear()
     rule_3 = Rule(func=rule_three)
     await rule_3.run(event, app)
-    # rule_three имеет extra=None по умолчанию -> работает
+    # rule_three has extra=None by default -> works
     assert call_log == [f"three:{event.data}"]
     print(
-        "  3 params (extra=None default) -> rule_three(event, app) — extra не передаётся, но default OK"
+        "  3 params (extra=None default) -> rule_three(event, app) — extra is not transmitted, but default OK"
     )
 
-    print("  OK: parameter count dispatch проверен")
+    print("  OK: parameter count dispatch checked")
 
 
 # ============================================================================
@@ -228,7 +228,7 @@ async def demo_parameter_count_dispatch():
 
 
 async def demo_interval_starts_immediately():
-    """add_rule с interval при работающем engine -> задача стартует сразу."""
+    """add_rule with interval when the engine is running -> the task starts immediately."""
     print("\n--- 3. Interval rules start immediately if engine running ---")
 
     app = MockApp()
@@ -240,23 +240,23 @@ async def demo_interval_starts_immediately():
         nonlocal call_count
         call_count += 1
 
-    # НЕПРАВИЛЬНО: ожидать, что interval rule начнётся только при следующем start()
-    # ПРАВИЛЬНО: add_rule проверяет self._is_running и запускает задачу сразу
+    # WRONG: expect interval rule to start only at next start()
+    # CORRECT: add_rule checks self._is_running and runs the task immediately
     rule = Rule(func=my_interval_rule, interval=0.05, description="test interval")
     app.rules.add_rule(rule)
 
-    # Задача должна быть создана немедленно
-    assert rule.task is not None, "Interval task должен быть создан сразу"
-    assert not rule.task.done(), "Task должен быть активен"
-    print("  add_rule с interval при running engine -> task создан НЕМЕДЛЕННО")
+    # The task must be created immediately
+    assert rule.task is not None, "Interval task must be created immediately"
+    assert not rule.task.done(), "Task must be active"
+    print("  add_rule with interval when running engine -> task created IMMEDIATELY")
 
-    # Ждём немного, чтобы задача выполнилась
+    # We wait a little for the task to be completed
     await asyncio.sleep(0.15)
-    assert call_count > 0, f"Rule должна была выполниться, call_count={call_count}"
-    print(f"  После 0.15с: call_count={call_count} (rule выполнилась)")
+    assert call_count > 0, f"Rule should have been executed, call_count={call_count}"
+    print(f"  After 0.15s: call_count={call_count} (rule completed)")
 
     await app.rules.stop()
-    print("  OK: interval starts immediately проверен")
+    print("  OK: interval starts immediately checked")
 
 
 # ============================================================================
@@ -265,7 +265,7 @@ async def demo_interval_starts_immediately():
 
 
 async def demo_interval_and_fields_never_event():
-    """Rule с interval AND fields: НИКОГДА не срабатывает как event-rule."""
+    """Rule with interval AND fields: NEVER fires like event-rule."""
     print("\n--- 4. Rule with interval AND fields: never event rule ---")
 
     app = MockApp()
@@ -276,31 +276,31 @@ async def demo_interval_and_fields_never_event():
         nonlocal event_call_count
         event_call_count += 1
 
-    # Rule с ОБОИМИ: interval=10.0 AND fields=["power"]
-    # НЕПРАВИЛЬНО: ожидать, что rule сработает и по интервалу, и по изменению power
-    # ПРАВИЛЬНО: в handle_device_update: if rule.interval is not None: continue
+    # Rule with BOTH: interval=10.0 AND fields=["power"]
+    # WRONG: expect rule to fire both by interval and by power change
+    # CORRECT: in handle_device_update: if rule.interval is not None: continue
     rule = Rule(
         func=hybrid_rule,
-        interval=10.0,  # interval задан
-        fields=["power"],  # fields тоже заданы
+        interval=10.0,  # interval is set
+        fields=["power"],  # fields are also set
         description="hybrid",
     )
     app.rules.add_rule(rule)
 
-    # Пытаемся вызвать через handle_device_update
-    # handle_device_update фильтрует: if not rule.enabled or rule.interval is not None: continue
+    # We are trying to call via handle_device_update
+    # handle_device_update filters: if not rule.enabled or rule.interval is not None: continue
     await app.rules.handle_device_update("dev1", {"power": True})
 
     assert (
         event_call_count == 0
-    ), f"Rule с interval НЕ должна срабатывать как event, call_count={event_call_count}"
-    print("  Rule с interval=10.0 AND fields=['power'] -> НЕ сработала как event rule")
-    print("  handle_device_update: rule.interval is not None -> continue (пропуск)")
+    ), f"Rule with interval should NOT fire as event, call_count={event_call_count}"
+    print("  Rule with interval=10.0 AND fields=['power'] -> did NOT work as an event rule")
+    print("  handle_device_update: rule.interval is not None -> continue (skip)")
 
-    # ПОДВОХ: fields ИГНОРИРУЮТСЯ, если interval задан
-    print("  ВНИМАНИЕ: fields ИГНОРИРУЮТСЯ при наличии interval")
+    # THE CATCH: fields ARE IGNORED if interval is specified
+    print("  WARNING: fields ARE IGNORED if interval is present")
 
-    print("  OK: interval+fields never event проверен")
+    print("  OK: interval+fields never event checked")
 
 
 # ============================================================================
@@ -309,7 +309,7 @@ async def demo_interval_and_fields_never_event():
 
 
 async def demo_remove_rule_no_lock():
-    """remove_rule НЕ захватывает _lock — гонка с handle_device_update."""
+    """remove_rule does NOT grab _lock - race with handle_device_update."""
     print("\n--- 5. remove_rule doesn't acquire lock ---")
 
     app = MockApp()
@@ -320,24 +320,24 @@ async def demo_remove_rule_no_lock():
     rule = Rule(func=my_rule, fields=["power"], description="test")
     app.rules.add_rule(rule)
 
-    # remove_rule — синхронный метод, НЕ async, НЕ захватывает _lock
-    # В отличие от set_rules, который делает: async with self._lock: ...
+    # remove_rule is a synchronous method, NOT async, does NOT grab _lock
+    # Unlike set_rules which does: async with self._lock: ...
     assert not inspect.iscoroutinefunction(
         app.rules.remove_rule
-    ), "remove_rule — синхронный метод, НЕ может использовать async lock"
-    print("  remove_rule — синхронный метод, НЕ захватывает _lock")
+    ), "remove_rule is a synchronous method, cannot use async lock"
+    print("  remove_rule is a synchronous method, does NOT grab _lock")
 
-    # Демонстрация: remove_rule можно вызвать без await
+    # Demo: remove_rule can be called without await
     app.rules.remove_rule(rule)
     assert rule not in app.rules.rules
-    print("  remove_rule выполнен без lock (синхронно)")
+    print("  remove_rule executed without lock (synchronously)")
 
-    # ПОДВОХ: если handle_device_update итерирует по candidates,
-    # а remove_rule одновременно удаляет rule из списка ->
-    # возможен пропуск или IndexError
-    print("  ВНИМАНИЕ: гонка с handle_device_update при одновременном remove")
+    # THE CATCH: if handle_device_update iterates over candidates,
+    # and remove_rule simultaneously removes rule from the list ->
+    # possible omission or IndexError
+    print("  WARNING: race with handle_device_update while removing at the same time")
 
-    print("  OK: remove_rule no lock проверен")
+    print("  OK: remove_rule no lock checked")
 
 
 # ============================================================================
@@ -346,7 +346,7 @@ async def demo_remove_rule_no_lock():
 
 
 async def demo_add_rule_no_lock():
-    """add_rule НЕ захватывает _lock — гонка с set_rules."""
+    """add_rule does NOT grab _lock - race with set_rules."""
     print("\n--- 6. add_rule doesn't acquire lock ---")
 
     app = MockApp()
@@ -357,34 +357,32 @@ async def demo_add_rule_no_lock():
     async def rule_b(event: RuleEvent, app):
         pass
 
-    # add_rule — синхронный метод
+    # add_rule - synchronous method
     assert not inspect.iscoroutinefunction(
         app.rules.add_rule
-    ), "add_rule — синхронный метод, НЕ может использовать async lock"
-    print("  add_rule — синхронный метод, НЕ захватывает _lock")
+    ), "add_rule is a synchronous method, cannot use async lock"
+    print("  add_rule - synchronous method, does NOT capture _lock")
 
-    # set_rules — async, захватывает lock
-    assert inspect.iscoroutinefunction(
-        app.rules.set_rules
-    ), "set_rules — async метод, захватывает _lock"
-    print("  set_rules — async метод, захватывает _lock")
+    # set_rules - async, grabs lock
+    assert inspect.iscoroutinefunction(app.rules.set_rules), "set_rules - async method, grabs _lock"
+    print("  set_rules - async method, grabs _lock")
 
-    # Демонстрация гонки
+    # Race demonstration
     rule1 = Rule(func=rule_a, fields=["power"])
     rule2 = Rule(func=rule_b, fields=["power"])
 
-    # add_rule добавляет в список без lock
+    # add_rule adds to the list without lock
     app.rules.add_rule(rule1)
     assert len(app.rules.rules) == 1
 
-    # Если set_rules одновременно заменяет список (self.rules[:] = list(rules)),
-    # а add_rule делает self.rules.append(rule) -> race condition
-    # set_rules: self.rules[:] = [rule2]  (под lock)
-    # add_rule: self.rules.append(rule1)  (без lock)
-    # Результат непредсказуем: rule1 может быть потерян
-    print("  ВНИМАНИЕ: add_rule (без lock) + set_rules (под lock) = гонка")
+    # If set_rules simultaneously replaces the list (self.rules[:] = list(rules)),
+    # and add_rule does self.rules.append(rule) -> race condition
+    # set_rules: self.rules[:] = [rule2] (under lock)
+    # add_rule: self.rules.append(rule1) (without lock)
+    # The result is unpredictable: rule1 may be lost
+    print("  ATTENTION: add_rule (without lock) + set_rules (under lock) = race")
 
-    print("  OK: add_rule no lock проверен")
+    print("  OK: add_rule no lock checked")
 
 
 # ============================================================================
@@ -393,7 +391,7 @@ async def demo_add_rule_no_lock():
 
 
 async def demo_start_stop_no_lock():
-    """start()/stop() НЕ захватывают _lock."""
+    """start()/stop() do NOT grab _lock."""
     print("\n--- 7. start()/stop() don't acquire lock ---")
 
     app = MockApp()
@@ -404,24 +402,24 @@ async def demo_start_stop_no_lock():
     rule = Rule(func=my_rule, interval=0.1, description="test")
     app.rules.add_rule(rule)
 
-    # start() — async, но НЕ использует async with self._lock
-    # Просто: self._is_running = True + запуск interval tasks
+    # start() is async, but does NOT use async with self._lock
+    # Simple: self._is_running = True + running interval tasks
     await app.rules.start()
     assert app.rules._is_running is True
-    print("  start() — НЕ захватывает _lock (просто устанавливает _is_running=True)")
+    print("  start() - DOES NOT grab _lock (just sets _is_running=True)")
 
-    # stop() — async, но НЕ использует async with self._lock
+    # stop() is async, but does NOT use async with self._lock
     await app.rules.stop()
     assert app.rules._is_running is False
-    print("  stop() — НЕ захватывает _lock (просто устанавливает _is_running=False)")
+    print("  stop() - DOES NOT grab _lock (just sets _is_running=False)")
 
-    # ПОДВОХ: если handle_device_update выполняется под lock,
-    # а stop() одновременно меняет _is_running ->
-    # interval rule может увидеть _is_running=True в начале цикла,
-    # но False в середине
-    print("  ВНИМАНИЕ: stop() без lock -> interval rules видят несогласованное состояние")
+    # THE CATCH: if handle_device_update is executed under lock,
+    # and stop() simultaneously changes _is_running ->
+    # interval rule may see _is_running=True at the beginning of the loop,
+    # but False in the middle
+    print("  WARNING: stop() without lock -> interval rules see inconsistent state")
 
-    print("  OK: start()/stop() no lock проверен")
+    print("  OK: start()/stop() no lock checked")
 
 
 # ============================================================================
@@ -430,7 +428,7 @@ async def demo_start_stop_no_lock():
 
 
 async def demo_disabled_rules_silent():
-    """Disabled rules молча пропускаются в handle_device_update — без логирования."""
+    """Disabled rules are silently passed to handle_device_update - without logging."""
     print("\n--- 8. Disabled rules silently skip ---")
 
     app = MockApp()
@@ -445,22 +443,22 @@ async def demo_disabled_rules_silent():
     app.rules.add_rule(rule)
 
     # handle_device_update: if not rule.enabled or rule.interval is not None: continue
-    # -> disabled rule пропускается БЕЗ логирования
+    # -> disabled rule is skipped WITHOUT logging
     await app.rules.handle_device_update("dev1", {"power": True})
 
-    assert call_count == 0, "Disabled rule не должна срабатывать"
-    print("  Disabled rule пропущена в handle_device_update — БЕЗ логирования")
+    assert call_count == 0, "Disabled rule should not fire"
+    print("  Disabled rule skipped in handle_device_update - WITHOUT logging")
 
-    # В Rule.run(): if not self.enabled: return — тоже без логирования
+    # In Rule.run(): if not self.enabled: return - also without logging
     event = RuleEvent(data={"power": True}, device_id="dev1", kind="event")
     await rule.run(event, app)
-    assert call_count == 0, "Disabled rule не должна срабатывать через run()"
-    print("  Disabled rule пропущена в Rule.run() — тоже БЕЗ логирования")
+    assert call_count == 0, "Disabled rule should not be triggered via run()"
+    print("  Disabled rule is skipped in Rule.run() - also WITHOUT logging")
 
-    # ПРАВИЛЬНЫЙ ПОДХОД: логировать пропуск disabled rules
-    print("  ПРАВИЛЬНО: логировать пропуск disabled rules для отладки")
+    # CORRECT APPROACH: Log missing disabled rules
+    print("  CORRECT: Log missing disabled rules for debugging")
 
-    print("  OK: disabled rules silent skip проверен")
+    print("  OK: disabled rules silent skip checked")
 
 
 # ============================================================================
@@ -469,7 +467,7 @@ async def demo_disabled_rules_silent():
 
 
 async def demo_field_filtering_any():
-    """Field filtering: правило срабатывает, если ЛЮБОЕ из watched fields в snapshot."""
+    """Field filtering: the rule is triggered if ANY of the watched fields are in the snapshot."""
     print("\n--- 9. Field filtering: ANY watched field ---")
 
     app = MockApp()
@@ -479,54 +477,52 @@ async def demo_field_filtering_any():
     async def my_rule(event: RuleEvent, app):
         call_log.append(event.data)
 
-    # Rule следит за ["power", "brightness"]
+    # Rule keeps track of ["power", "brightness"]
     rule = Rule(func=my_rule, fields=["power", "brightness"], description="multi-field")
     app.rules.add_rule(rule)
 
-    # Snapshot содержит ТОЛЬКО "power" -> срабатывает (any)
+    # Snapshot contains ONLY "power" -> fires (any)
     await app.rules.handle_device_update("dev1", {"power": True})
-    assert len(call_log) == 1, f"Должна сработать (power в fields), call_log={call_log}"
-    print("  Snapshot={'power': True} -> rule сработала (power in fields)")
+    assert len(call_log) == 1, f"Should work (power in fields), call_log={call_log}"
+    print("  Snapshot={'power': True} -> rule triggered (power in fields)")
 
-    # Snapshot содержит ТОЛЬКО "brightness" -> срабатывает (any)
+    # Snapshot contains ONLY "brightness" -> triggers (any)
     call_log.clear()
     await app.rules.handle_device_update("dev1", {"brightness": 50})
-    assert len(call_log) == 1, f"Должна сработать (brightness в fields), call_log={call_log}"
-    print("  Snapshot={'brightness': 50} -> rule сработала (brightness in fields)")
+    assert len(call_log) == 1, f"Should work (brightness in fields), call_log={call_log}"
+    print("  Snapshot={'brightness': 50} -> rule triggered (brightness in fields)")
 
-    # Snapshot содержит поле НЕ из fields -> НЕ срабатывает
+    # Snapshot contains a field NOT from fields -> does NOT fire
     call_log.clear()
     await app.rules.handle_device_update("dev1", {"temperature": 25})
-    assert (
-        len(call_log) == 0
-    ), f"НЕ должна сработать (temperature not in fields), call_log={call_log}"
-    print("  Snapshot={'temperature': 25} -> rule НЕ сработала (temperature not in fields)")
+    assert len(call_log) == 0, f"Should NOT work (temperature not in fields), call_log={call_log}"
+    print("  Snapshot={'temperature': 25} -> rule did NOT trigger (temperature not in fields)")
 
-    # Snapshot содержит И watched И не-watched -> срабатывает (any)
+    # Snapshot contains BOTH watched AND un-watched -> triggered (any)
     call_log.clear()
     await app.rules.handle_device_update("dev1", {"power": False, "temperature": 30})
-    assert len(call_log) == 1, f"Должна сработать (power in fields), call_log={call_log}"
-    print("  Snapshot={'power': False, 'temperature': 30} -> rule сработала (power in fields)")
+    assert len(call_log) == 1, f"Should work (power in fields), call_log={call_log}"
+    print("  Snapshot={'power': False, 'temperature': 30} -> rule triggered (power in fields)")
 
-    # Код: if rule.fields and not any(field in snapshot for field in rule.fields): continue
-    # any() = ЛЮБОЕ, не all()
-    print("  Логика: any(field in snapshot for field in rule.fields) — ЛЮБОЕ, не ВСЕ")
+    # Code: if rule.fields and not any(field in snapshot for field in rule.fields): continue
+    # any() = ANY, not all()
+    print("  Logic: any(field in snapshot for field in rule.fields) - ANY, not ALL")
 
-    print("  OK: field filtering ANY проверен")
+    print("  OK: field filtering ANY checked")
 
 
 # ============================================================================
-# 10. Event data — единая вложенная форма {device_id: {field: value}}
+# 10. Event data - single nested form {device_id: {field: value}}
 # ============================================================================
 
 
 async def demo_snapshot_shallow_copy():
-    """event.data = {device_id: {field: value}} — новый dict-обёртка.
+    """event.data = {device_id: {field: value}} - new dict wrapper.
 
-    Внутренний dict полей — поверхностная копия snapshot: вложенные
-    изменяемые объекты (dict/list) остаются общими ссылками.
+    Internal dict of fields - shallow copy of snapshot: nested
+    mutable objects (dict/list) remain shared references.
     """
-    print("\n--- 10. Event data: вложенная форма и разделяемые ссылки ---")
+    print("\n--- 10. Event data: nested form and shared links ---")
 
     app = MockApp()
 
@@ -544,34 +540,34 @@ async def demo_snapshot_shallow_copy():
     assert len(received_data) == 1
     event_data = received_data[0]
 
-    # event.data — НОВЫЙ dict {"dev1": {...}}; внутренний dict — тоже копия.
+    # event.data - NEW dict {"dev1": {...}}; the inner dict is also a copy.
     assert event_data == {"dev1": original_snapshot}
     assert event_data is not original_snapshot
     assert event_data["dev1"] is not original_snapshot
-    print("  event.data = {device_id: {fields}} — новая обёртка, не исходный dict")
+    print("  event.data = {device_id: {fields}} - new wrapper, not the original dict")
 
-    # ПОДВОХ 1: вложенные изменяемые объекты — ОБЩИЕ ссылки (shallow copy).
+    # CATCH 1: nested mutable objects are GENERAL references (shallow copy).
     event_data["dev1"]["config"]["threshold"] = 999
     assert (
         original_snapshot["config"]["threshold"] == 999
-    ), "Оригинал изменён через вложенный объект (shallow copy)"
-    print("  Вложенный dict/list — общая ссылка: правки видны в оригинале")
+    ), "Original modified via nested object (shallow copy)"
+    print("  Nested dict/list - shared link: edits are visible in the original")
 
-    # ПОДВОХ 2: верхний уровень event.data[device_id] — копия, новые ключи
-    # НЕ попадают в исходный snapshot.
+    # CATCH 2: top level event.data[device_id] - copy, new keys
+    # NOT included in the original snapshot.
     event_data["dev1"]["injected_by_rule"] = True
     assert "injected_by_rule" not in original_snapshot
-    print("  Верхний уровень полей — копия: новые ключи в оригинал НЕ попадают")
+    print("  The top level of fields is a copy: new keys do NOT fall into the original")
 
-    # ПРАВИЛЬНЫЙ ПОДХОД: deepcopy, если нужно изолировать вложенные объекты
+    # RIGHT APPROACH: deepcopy if you need to isolate nested objects
     import copy
 
     safe_copy = copy.deepcopy(event_data)
     safe_copy["dev1"]["config"]["threshold"] = 0
-    assert original_snapshot["config"]["threshold"] == 999, "deepcopy изолирует"
-    print("  ПРАВИЛЬНО: использовать copy.deepcopy для изоляции вложенных объектов")
+    assert original_snapshot["config"]["threshold"] == 999, "deepcopy isolates"
+    print("  CORRECT: Use copy.deepcopy to isolate nested objects")
 
-    print("  OK: вложенная форма event.data и разделяемые ссылки проверены")
+    print("  OK: nested form event.data and shared links are checked")
 
 
 # ============================================================================
@@ -580,7 +576,7 @@ async def demo_snapshot_shallow_copy():
 
 
 async def demo_base_class_matching():
-    """handle_device_update проверяет MRO — base_type может быть None."""
+    """handle_device_update checks MRO - base_type can be None."""
     print("\n--- 11. Base class matching: base_type could be None ---")
 
     app = MockApp()
@@ -591,20 +587,20 @@ async def demo_base_class_matching():
         nonlocal call_count
         call_count += 1
 
-    # Rule для базового класса Device
+    # Rule for the base class Device
     rule = Rule(func=base_rule, device_class=Device, fields=["power"], description="base")
     app.rules.add_rule(rule)
 
-    # Создаём производный класс
+    # Create a derived class
     class SmartLight(Device):
         power: bool = state(default=False, writable=True)
 
     device = SmartLight()
 
-    # Mock registry возвращает экземпляр SmartLight
+    # Mock registry returns a SmartLight instance
     app.registry.get_instance = MagicMock(return_value=device)
 
-    # handle_device_update проверяет MRO:
+    # handle_device_update checks MRO:
     # for base in type(device_instance).__mro__:
     #     if base is type(device_instance): continue
     #     base_type = getattr(base, "device_type", lambda: None)()
@@ -613,28 +609,26 @@ async def demo_base_class_matching():
     #
     # SmartLight.__mro__ = [SmartLight, Device, TaskManagerMixin, object]
     # Device.device_type() = "device" -> base_type = "device"
-    # TaskManagerMixin.device_type -> нет -> lambda: None -> base_type = None -> skip
-    # object.device_type -> нет -> lambda: None -> base_type = None -> skip
+    # TaskManagerMixin.device_type -> none -> lambda: None -> base_type = None -> skip
+    # object.device_type -> none -> lambda: None -> base_type = None -> skip
 
     await app.rules.handle_device_update("smart1", {"power": True})
 
-    # Rule для Device должна сработать, т.к. SmartLight наследует Device
-    assert (
-        call_count > 0
-    ), f"Rule для Device должна сработать для SmartLight, call_count={call_count}"
-    print(f"  Rule для Device сработала для SmartLight (MRO matching), call_count={call_count}")
+    # Rule for Device should work because SmartLight inherits Device
+    assert call_count > 0, f"Rule for Device should work for SmartLight, call_count={call_count}"
+    print(f"  Rule for Device worked for SmartLight (MRO matching), call_count={call_count}")
 
-    # Проверка: base_type может быть None для не-Device классов в MRO
+    # Check: base_type can be None for non-Device classes in MRO
     for base in SmartLight.__mro__:
         if base is SmartLight:
             continue
         base_type = getattr(base, "device_type", lambda: None)()
         if base_type:
-            print(f"  {base.__name__}.device_type() = '{base_type}' -> candidates добавлены")
+            print(f"  {base.__name__}.device_type() = '{base_type}' -> candidates added")
         else:
-            print(f"  {base.__name__}.device_type() = None -> пропущен")
+            print(f"  {base.__name__}.device_type() = None -> skipped")
 
-    print("  OK: base class matching проверен")
+    print("  OK: base class matching checked")
 
 
 # ============================================================================
@@ -643,7 +637,7 @@ async def demo_base_class_matching():
 
 
 async def demo_rebuild_index_only_set_rules():
-    """_rebuild_index вызывается в set_rules, но НЕ в add_rule/remove_rule."""
+    """_rebuild_index is called in set_rules, but NOT in add_rule/remove_rule."""
     print("\n--- 12. _rebuild_index on set_rules but not add/remove ---")
 
     app = MockApp()
@@ -654,46 +648,46 @@ async def demo_rebuild_index_only_set_rules():
     async def rule_b(event: RuleEvent, app):
         pass
 
-    # add_rule обновляет индекс инкрементально (не через _rebuild_index)
+    # add_rule updates the index incrementally (not via _rebuild_index)
     r1 = Rule(func=rule_a, fields=["power"], description="a")
     r2 = Rule(func=rule_b, fields=["brightness"], description="b")
     app.rules.add_rule(r1)
     app.rules.add_rule(r2)
 
-    # Индекс должен содержать обе rules (добавлены инкрементально)
+    # The index must contain both rules (added incrementally)
     assert r1 in app.rules._event_rules_by_type[None]
     assert r2 in app.rules._event_rules_by_type[None]
-    print("  add_rule: индекс обновлён инкрементально (без _rebuild_index)")
+    print("  add_rule: index updated incrementally (without _rebuild_index)")
 
-    # remove_rule тоже обновляет инкрементально
+    # remove_rule also updates incrementally
     app.rules.remove_rule(r1)
     assert r1 not in app.rules._event_rules_by_type.get(None, [])
     assert r2 in app.rules._event_rules_by_type[None]
-    print("  remove_rule: индекс обновлён инкрементально (без _rebuild_index)")
+    print("  remove_rule: index updated incrementally (without _rebuild_index)")
 
-    # set_rules вызывает _rebuild_index (полная перестройка)
+    # set_rules calls _rebuild_index (full rebuild)
     r3 = Rule(func=rule_a, fields=["voltage"], description="c")
     await app.rules.set_rules([r3])
 
-    # После set_rules индекс полностью перестроен
+    # After set_rules the index is completely rebuilt
     assert r2 not in app.rules._event_rules_by_type.get(
         None, []
-    ), "r2 должен быть удалён из индекса"
-    assert r3 in app.rules._event_rules_by_type[None], "r3 должен быть в индексе"
-    print("  set_rules: _rebuild_index вызван — полная перестройка индекса")
+    ), "r2 must be removed from the index"
+    assert r3 in app.rules._event_rules_by_type[None], "r3 should be in the index"
+    print("  set_rules: _rebuild_index called - complete index rebuild")
 
-    # ПРОВЕРКА: _rebuild_index фильтрует interval rules
+    # CHECK: _rebuild_index filters interval rules
     r_interval = Rule(func=rule_a, interval=5.0, description="interval")
     r_event = Rule(func=rule_b, fields=["power"], description="event")
     await app.rules.set_rules([r_interval, r_event])
 
     # _rebuild_index: if rule.interval is not None: continue
-    # -> interval rule НЕ попадает в _event_rules_by_type
+    # -> interval rule does NOT fall into _event_rules_by_type
     assert r_interval not in app.rules._event_rules_by_type.get(None, [])
     assert r_event in app.rules._event_rules_by_type[None]
-    print("  _rebuild_index: interval rules НЕ попадают в event-индекс")
+    print("  _rebuild_index: interval rules are NOT included in the event index")
 
-    print("  OK: _rebuild_index on set_rules проверен")
+    print("  OK: _rebuild_index on set_rules checked")
 
 
 # ============================================================================
@@ -702,7 +696,7 @@ async def demo_rebuild_index_only_set_rules():
 
 
 async def demo_interval_filtered_in_handle_update():
-    """Interval rules молча фильтруются в handle_device_update."""
+    """Interval rules are silently filtered into handle_device_update."""
     print("\n--- 13. Interval rules silently filtered in handle_device_update ---")
 
     app = MockApp()
@@ -713,22 +707,22 @@ async def demo_interval_filtered_in_handle_update():
         nonlocal event_count
         event_count += 1
 
-    # Rule с interval (без fields)
+    # Rule with interval (without fields)
     rule = Rule(func=interval_rule, interval=5.0, description="interval only")
     app.rules.add_rule(rule)
 
     # handle_device_update: if not rule.enabled or rule.interval is not None: continue
-    # -> interval rule пропускается БЕЗ логирования
+    # -> interval rule is skipped WITHOUT logging
     await app.rules.handle_device_update("dev1", {"power": True})
 
-    assert event_count == 0, "Interval rule не должна срабатывать через handle_device_update"
-    print("  Interval rule пропущена в handle_device_update — БЕЗ логирования")
-    print("  Фильтр: rule.interval is not None -> continue")
+    assert event_count == 0, "Interval rule should not be triggered via handle_device_update"
+    print("  Interval rule missing in handle_device_update - WITHOUT logging")
+    print("  Filter: rule.interval is not None -> continue")
 
-    # ПРАВИЛЬНЫЙ ПОДХОД: не смешивать interval и event rules
-    print("  ПРАВИЛЬНО: не использовать interval rule для обработки событий устройства")
+    # CORRECT APPROACH: do not mix interval and event rules
+    print("  CORRECT: Don't use interval rule to handle device events")
 
-    print("  OK: interval filtered in handle_device_update проверен")
+    print("  OK: interval filtered in handle_device_update checked")
 
 
 # ============================================================================
@@ -738,7 +732,7 @@ async def demo_interval_filtered_in_handle_update():
 
 async def main():
     print("=" * 70)
-    print("24 — Rules Engine Internals (внутренности движка правил)")
+    print("24 — Rules Engine Internals (internals of the rules engine)")
     print("=" * 70)
 
     await demo_device_level_detection()
@@ -756,7 +750,7 @@ async def main():
     await demo_interval_filtered_in_handle_update()
 
     print("\n" + "=" * 70)
-    print("ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ")
+    print("ALL CHECKS PASSED")
     print("=" * 70)
 
 

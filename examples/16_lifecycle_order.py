@@ -1,27 +1,28 @@
 """
-16 — Lifecycle Ordering (порядок жизненного цикла)
-===================================================
+16 - Lifecycle Ordering
+=====================================================================
 
-ГЛУБОКОЕ ПОГРУЖЕНИЕ для разработчиков фреймворка.
+DEEP DIVE for framework developers.
 
-В этом файле демонстрируются неочевидные поведения порядка жизненного цикла Kamio:
+This file demonstrates non-obvious Kamio lifecycle order behaviors:
 
-    1. on_init вызывается ДО on_start
-    2. Подключение драйвера в on_init, keepalive и on_device_started в on_start
-    3. Если подключение драйвера медленное, on_start не вызывается до завершения
-    4. reinitialize: если переподключение драйвера не удалось, on_start НЕ вызывается
-    5. shutdown: keepalive отменяется первым, потом disconnect драйвера, потом cancel_all_tasks
-    6. Если disconnect драйвера падает, исключение распространяется (без обработки)
-    7. Device.app setter предупреждает при повторном присоединении к другому app
-    8. Хендлы state/telemetry возвращают field.default до первой записи
-    9. DeviceMeta собирает поля из баз в порядке MRO, дочерний переопределяет родительский
-   10. Переопределение поля с другим type/kind логирует WARNING, но всё равно применяется
-   11. Неразрешимая аннотация поля → TypeError при создании класса (fail loudly)
+    1. on_init is called BEFORE on_start
+    2. Connecting the driver in on_init, keepalive and on_device_started in on_start
+    3. If the driver connection is slow, on_start is not called until it completes
+    4. reinitialize: if driver reconnection fails, on_start is NOT called
+    5. shutdown: keepalive is canceled first, then disconnect the driver, then cancel_all_tasks
+    6. If the driver disconnect fails, the exception is propagated (without handling)
+    7. Device.app setter warns when reattaching to another app
+    8. State/telemetry handles return field.default before the first write
+    9. DeviceMeta collects fields from databases in MRO order, child overrides parent
+   10. Redefining a field with a different type/kind logs WARNING, but is still applied
+   11. Unresolved field annotation → TypeError when creating a class (fail loudly)
 
-Запуск (БЕЗ MQTT-брокера)::
+Run (WITHOUT MQTT broker)::
 
     python examples/16_lifecycle_order.py
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -31,16 +32,18 @@ from typing import Any, Optional
 from kamio import Device, config, state, telemetry
 from kamio.drivers.mock import MockHardwareDriver
 
-# Тихое логирование
+# Silent logging
 logging.basicConfig(level=logging.CRITICAL)
 
 
 # =====================================================================
-# 1-3. Порядок on_init → on_start, подключение драйвера, медленный драйвер
+# 1-3. Order on_init → on_start, driver connection, slow driver
 # =====================================================================
 
+
 class LifecycleTracker(Device):
-    """Устройство, отслеживающее порядок вызовов lifecycle hooks."""
+    """A device that keeps track of the order of calls to lifecycle hooks."""
+
     temperature: float = telemetry(default=0.0, unit="°C")
 
     def __init__(self, **kwargs):
@@ -54,8 +57,8 @@ class LifecycleTracker(Device):
 
     async def on_start(self, node):
         self._call_order.append("on_start_start")
-        # Не вызываем super().on_start(), т.к. это запустит keepalive
-        # без реального node — нам нужен только порядок вызовов
+        # We do not call super().on_start(), because this will start keepalive
+        # without a real node - we only need the order of calls
         self._call_order.append("on_start_end")
 
     async def on_stop(self, node):
@@ -64,49 +67,49 @@ class LifecycleTracker(Device):
 
 
 def test_on_init_before_on_start():
-    """on_init вызывается ДО on_start.
+    """on_init is called BEFORE on_start.
 
-    Порядок: on_init (включая driver.connect()) → on_start (keepalive, hooks).
+    Order: on_init (including driver.connect()) → on_start (keepalive, hooks).
 
-    НЕПРАВИЛЬНО (если ожидается, что on_start стартует до подключения драйвера):
-        # Думаем, что on_start вызывается первым — но on_init идёт раньше
+    WRONG (if on_start is expected to start before the driver is connected):
+        # We think that on_start is called first - but on_init comes first
 
-    ПРАВИЛЬНО:
-        Понимать, что on_init (driver.connect) → on_start (keepalive, hooks)
+    CORRECT:
+        Understand that on_init (driver.connect) → on_start (keepalive, hooks)
     """
     driver = MockHardwareDriver(latency_range=(0.001, 0.005))
     dev = LifecycleTracker(driver=driver)
 
     async def _check():
-        # Симулируем порядок: сначала on_init, потом on_start
+        # We simulate the order: first on_init, then on_start
         await dev.on_init()
-        await dev.on_start(node=None)  # node=None для демонстрации
+        await dev.on_start(node=None)  # node=None for demonstration
 
-        assert dev._call_order[0] == "on_init_start", f"Первый вызов: {dev._call_order[0]}"
+        assert dev._call_order[0] == "on_init_start", f"First call: {dev._call_order[0]}"
         assert dev._call_order[1] == "on_init_end"
         assert dev._call_order[2] == "on_start_start"
         assert dev._call_order[3] == "on_start_end"
 
-        # Драйвер подключён во время on_init
-        assert driver.connected, "Драйвер должен быть подключён после on_init"
+        # The driver is connected during on_init
+        assert driver.connected, "The driver must be connected after on_init"
 
     asyncio.run(_check())
-    print("[OK] 1. on_init (driver.connect) вызывается ДО on_start (keepalive/hooks)")
+    print("[OK] 1. on_init (driver.connect) is called BEFORE on_start (keepalive/hooks)")
 
 
 def test_slow_driver_blocks_telemetry():
-    """Если подключение драйвера медленное, on_start не вызывается до завершения.
+    """If the driver connection is slow, on_start is not called until it completes.
 
-    on_init ожидает await driver.connect(). Если connect() медленный,
-    on_start (keepalive, on_device_started) ждёт завершения on_init.
+    on_init awaits await driver.connect(). If connect() is slow,
+    on_start (keepalive, on_device_started) waits for on_init to complete.
 
-    НЕПРАВИЛЬНО (если ожидается, что on_start стартует параллельно с подключением):
-        # Думаем, что on_init и on_start работают параллельно — но они последовательны
+    WRONG (if on_start is expected to start in parallel with the connection):
+        # We think that on_init and on_start work in parallel - but they are sequential
 
-    ПРАВИЛЬНО:
-        Понимать, что on_init полностью завершается до on_start.
+    CORRECT:
+        Understand that on_init completes before on_start.
     """
-    # Драйвер с большой задержкой
+    # High Latency Driver
     driver = MockHardwareDriver(latency_range=(0.1, 0.15))
     dev = LifecycleTracker(driver=driver)
 
@@ -119,30 +122,32 @@ def test_slow_driver_blocks_telemetry():
             timestamps.append(("init_end", asyncio.get_event_loop().time()))
 
         async def track_on_start():
-            # Ждём немного, чтобы on_start точно начался после on_init
+            # We wait a little so that on_start definitely starts after on_init
             await asyncio.sleep(0.001)
             timestamps.append(("start_call", asyncio.get_event_loop().time()))
-            # on_start не вызываем до завершения on_init
+            # on_start is not called until on_init is completed
 
-        # Запускаем on_init и ждём его завершения, потом on_start
+        # Run on_init and wait for it to complete, then on_start
         await track_on_init()
         await track_on_start()
 
-        # on_init завершился ДО вызова on_start
+        # on_init completed BEFORE on_start was called
         init_end_time = next(t for name, t in timestamps if name == "init_end")
         start_call_time = next(t for name, t in timestamps if name == "start_call")
-        assert init_end_time < start_call_time, "on_init должен завершиться до on_start"
+        assert init_end_time < start_call_time, "on_init must complete before on_start"
 
     asyncio.run(_check())
-    print("[OK] 2-3. Медленный драйвер блокирует старт on_start (on_init → on_start последовательно)")
+    print("[OK] 2-3. Slow driver blocks start on_start (on_init → on_start sequentially)")
 
 
 # =====================================================================
-# 4. reinitialize: если переподключение не удалось, on_start НЕ вызывается
+# 4. reinitialize: if reconnection fails, on_start is NOT called
 # =====================================================================
+
 
 class ReinitDevice(Device):
-    """Устройство для тестирования reinitialize."""
+    """Reinitialize testing device."""
+
     temperature: float = telemetry(default=0.0, unit="°C")
 
     def __init__(self, **kwargs):
@@ -152,7 +157,7 @@ class ReinitDevice(Device):
 
     async def on_start(self, node):
         self._on_start_called = True
-        # Не вызываем super для изоляции теста
+        # Don't call super to isolate a test
 
     async def on_stop(self, node):
         self._on_stop_called = True
@@ -160,7 +165,8 @@ class ReinitDevice(Device):
 
 
 class FailingReconnectDriver(MockHardwareDriver):
-    """Драйвер, который падает при повторном подключении."""
+    """A driver that crashes when reconnecting."""
+
     _connect_count = 0
 
     async def connect(self):
@@ -171,24 +177,24 @@ class FailingReconnectDriver(MockHardwareDriver):
 
 
 def test_reinitialize_driver_failure_skips_on_start():
-    """reinitialize: если driver.connect() падает, on_start НЕ вызывается.
+    """reinitialize: if driver.connect() crashes, on_start is NOT called.
 
-    Порядок reinitialize:
-        1. on_stop (остановка текущих задач)
-        2. driver.connect() (переподключение)
-        3. Если connect падает → raise, on_start НЕ вызывается
-        4. Если connect успешен → on_start (перезапуск keepalive)
+    Order reinitialize:
+        1. on_stop (stop current tasks)
+        2. driver.connect() (reconnection)
+        3. If connect fails -> raise, on_start is NOT called
+        4. If connect is successful → on_start (keepalive restart)
 
-    НЕПРАВИЛЬНО (если ожидается, что on_start вызывается даже при ошибке):
-        await dev.reinitialize()  # Драйвер упал, но on_start всё равно вызван?
+    WRONG (if on_start is expected to be called even on error):
+        await dev.reinitialize() # Driver crashed, but on_start is still called?
 
-    ПРАВИЛЬНО:
-        Понимать, что при ошибке reconnect устройство остаётся остановленным.
+    CORRECT:
+        Understand that if a reconnect error occurs, the device remains stopped.
     """
     driver = FailingReconnectDriver(latency_range=(0.001, 0.005))
     dev = ReinitDevice(driver=driver)
 
-    # Мок node для reinitialize
+    # Mock node for reinitialize
     class FakeNode:
         device_id = "reinit_test"
         is_running = True
@@ -196,35 +202,39 @@ def test_reinitialize_driver_failure_skips_on_start():
     dev.node = FakeNode()
 
     async def _check():
-        # Первое подключение успешно
+        # First connection successful
         await dev.on_init()
         assert driver.connected
 
-        # on_stop вызывается (отметка)
-        # reinitialize вызывает on_stop, потом driver.connect()
+        # on_stop is called (mark)
+        # reinitialize calls on_stop, then driver.connect()
         try:
             await dev.reinitialize()
-            assert False, "Должно было вызвать ConnectionError при reconnect"
+            assert False, "Should have raised a ConnectionError when reconnecting"
         except ConnectionError as e:
             assert "Reconnection failed" in str(e)
 
-        # on_stop был вызван (устройство остановлено)
-        assert dev._on_stop_called, "on_stop должен быть вызван в reinitialize"
-        # on_start НЕ вызван, т.к. reconnect не удался
-        assert not dev._on_start_called, (
-            "on_start НЕ должен вызываться при ошибке reconnect — устройство остаётся остановленным"
-        )
+        # on_stop was called (device stopped)
+        assert dev._on_stop_called, "on_stop must be called in reinitialize"
+        # on_start is NOT called because reconnect failed
+        assert (
+            not dev._on_start_called
+        ), "on_start should NOT be called on reconnect error - the device remains stopped"
 
     asyncio.run(_check())
-    print("[OK] 4. reinitialize: при ошибке reconnect on_start НЕ вызывается (устройство остановлено)")
+    print(
+        "[OK] 4. reinitialize: if there is an error, reconnect on_start is NOT called (the device is stopped)"
+    )
 
 
 # =====================================================================
-# 5-6. shutdown: порядок и распространение ошибок disconnect
+# 5-6. shutdown: order and propagation of disconnect errors
 # =====================================================================
+
 
 class ShutdownOrderDevice(Device):
-    """Устройство для тестирования порядка shutdown."""
+    """Device for testing shutdown order."""
+
     temperature: float = telemetry(default=0.0, unit="°C")
 
     def __init__(self, **kwargs):
@@ -233,24 +243,24 @@ class ShutdownOrderDevice(Device):
 
 
 class FailingDisconnectDriver(MockHardwareDriver):
-    """Драйвер, который падает при disconnect."""
+    """Driver that crashes when disconnected."""
 
     async def disconnect(self):
         raise RuntimeError("Disconnect failed!")
 
 
 def test_shutdown_order_and_error_propagation():
-    """shutdown: keepalive отменяется → driver.disconnect → cancel_all_tasks.
+    """shutdown: keepalive is canceled → driver.disconnect → cancel_all_tasks.
 
-    Если driver.disconnect() падает, исключение распространяется БЕЗ обработки.
-    cancel_all_tasks НЕ вызывается, т.к. исключение прерывает shutdown.
+    If driver.disconnect() crashes, the exception is propagated WITHOUT handling.
+    cancel_all_tasks is NOT called because exception interrupts shutdown.
 
-    НЕПРАВИЛЬНО (если ожидается, что cancel_all_tasks вызывается при ошибке disconnect):
-        await dev.shutdown()  # disconnect упал, но задачи отменены?
-        # Нет! Исключение распространяется, cancel_all_tasks пропускается
+    WRONG (if cancel_all_tasks is expected to be called on disconnect error):
+        await dev.shutdown() # disconnect failed but tasks canceled?
+        # No! Exception propagated, cancel_all_tasks skipped
 
-    ПРАВИЛЬНО:
-        Обернуть shutdown в try/except, чтобы гарантировать cancel_all_tasks.
+    CORRECT:
+        Wrap shutdown in try/except to ensure cancel_all_tasks.
     """
     driver = FailingDisconnectDriver(latency_range=(0.001, 0.005))
     dev = ShutdownOrderDevice(driver=driver, keepalive_interval=0)
@@ -258,23 +268,25 @@ def test_shutdown_order_and_error_propagation():
     async def _check():
         await dev.on_init()
 
-        # shutdown вызывает driver.disconnect(), который падает
+        # shutdown calls driver.disconnect() which crashes
         try:
             await dev.shutdown()
-            assert False, "Должно было вызвать RuntimeError от disconnect"
+            assert False, "Should have raised a RuntimeError from disconnect"
         except RuntimeError as e:
             assert "Disconnect failed" in str(e)
 
-        # Проверяем, что keepalive был отменён ДО disconnect
-        # (keepalive_interval=0, поэтому keepalive_task=None)
-        assert dev._keepalive_task is None, "Keepalive не запущен (interval=0)"
+        # Check that keepalive was canceled BEFORE disconnecting
+        # (keepalive_interval=0, so keepalive_task=None)
+        assert dev._keepalive_task is None, "Keepalive is not running (interval=0)"
 
     asyncio.run(_check())
-    print("[OK] 5-6. shutdown: keepalive → disconnect → cancel_all_tasks; disconnect ошибка распространяется")
+    print(
+        "[OK] 5-6. shutdown: keepalive → disconnect → cancel_all_tasks; disconnect error is spreading"
+    )
 
 
 def test_shutdown_normal_order():
-    """shutdown в нормальном режиме: keepalive отменён, драйвер отключён, задачи отменены."""
+    """shutdown in normal mode: keepalive cancelled, driver disconnected, tasks cancelled."""
     driver = MockHardwareDriver(latency_range=(0.001, 0.005))
     dev = ShutdownOrderDevice(driver=driver, keepalive_interval=0)
 
@@ -282,243 +294,260 @@ def test_shutdown_normal_order():
         await dev.on_init()
         assert driver.connected
 
-        # Нормальный shutdown — без ошибок
+        # Normal shutdown - no errors
         await dev.shutdown()
 
-        assert not driver.connected, "Драйвер должен быть отключён после shutdown"
-        assert len(dev._bg_tasks) == 0, "Все фоновые задачи должны быть отменены"
+        assert not driver.connected, "The driver must be disconnected after shutdown"
+        assert len(dev._bg_tasks) == 0, "All background tasks must be canceled"
 
     asyncio.run(_check())
-    print("[OK] 5. shutdown (нормальный): keepalive → disconnect → cancel_all_tasks")
+    print("[OK] 5. shutdown (normal): keepalive → disconnect → cancel_all_tasks")
 
 
 # =====================================================================
-# 7. Device.app setter предупреждает при повторном присоединении к другому app
+# 7. Device.app setter warns when reattaching to another app
 # =====================================================================
+
 
 class AppReattachDevice(Device):
-    """Устройство для тестирования повторного присоединения к app."""
+    """Device for testing reattachment to app."""
+
     power: bool = state(default=False)
 
 
 class FakeApp:
-    """Мок app для тестирования setter."""
+    """Mock app for testing setter."""
+
     def __init__(self, name: str):
         self.name = name
 
 
 def test_app_setter_warns_on_reattach():
-    """app setter логирует warning при повторном присоединении к ДРУГОМУ app.
+    """app setter logs warning when reattaching to ANOTHER app.
 
-    Если device уже прикреплён к app A и мы устанавливаем app B,
-    логируется warning. Значение всё равно устанавливается.
+    If device is already attached to app A and we install app B,
+    warning is logged. The value is still set.
 
-    НЕПРАВИЛЬНО (если ожидается исключение при повторном присоединении):
-        dev.app = app2  # Ожидаем RuntimeError — но только warning
+    WRONG (if an exception is expected when reattaching):
+        dev.app = app2 # Expect RuntimeError - but only warning
 
-    ПРАВИЛЬНО:
-        Понимать, что setter логирует warning, но не блокирует.
+    CORRECT:
+        Understand that setter logs warning, but does not block.
     """
     dev = AppReattachDevice()
     app1 = FakeApp("app1")
     app2 = FakeApp("app2")
 
-    # Первое присоединение — без warning
+    # First connection - without warning
     dev.app = app1
     assert dev._app is app1
 
-    # Доступ через property
+    # Access via property
     assert dev.app is app1
 
-    # Повторное присоединение к ДРУГОМУ app — warning, но значение меняется
-    # Перехватываем warning через лог
+    # Reattaching to ANOTHER app - warning, but the value changes
+    # We intercept warnings via the log
     import io
     import logging as log_mod
+
     log_stream = io.StringIO()
     handler = log_mod.StreamHandler(log_stream)
     dev.logger.addHandler(handler)
     dev.logger.setLevel(log_mod.WARNING)
 
     dev.app = app2
-    assert dev._app is app2, "Значение app изменено на app2 несмотря на warning"
+    assert dev._app is app2, "The app value is changed to app2 despite the warning"
 
     log_output = log_stream.getvalue()
-    assert "re-attached" in log_output, f"Должен быть warning о re-attach: {log_output}"
+    assert "re-attached" in log_output, f"There should be a warning about re-attach: {log_output}"
 
     dev.logger.removeHandler(handler)
-    print("[OK] 7. app setter: warning при повторном присоединении к другому app, значение меняется")
+    print("[OK] 7. app setter: warning when reattaching to another app, the value changes")
 
 
 def test_app_property_raises_before_attach():
-    """Доступ к app property ДО присоединения вызывает RuntimeError."""
+    """Accessing an app property BEFORE attaching raises a RuntimeError."""
     dev = AppReattachDevice()
     try:
         _ = dev.app
-        assert False, "Должно вызвать RuntimeError: device не прикреплён к app"
+        assert False, "Should raise RuntimeError: device is not attached to app"
     except RuntimeError as e:
         assert "not attached" in str(e)
 
-    print("[OK] 7b. app property вызывает RuntimeError до присоединения к app")
+    print("[OK] 7b. app property raises RuntimeError before attaching to app")
 
 
 # =====================================================================
-# 8. Хендлы state/telemetry возвращают default до первой записи
+# 8. State/telemetry handles return default before the first write
 # =====================================================================
+
 
 class FieldDefaultsDevice(Device):
-    """Демонстрация defaults через handle.get() для разных kinds."""
+    """Demonstration of defaults via handle.get() for different kinds."""
+
     state_field: int = state(default=42)
     config_field: str = config(default="default_cfg")
     telemetry_field: float = telemetry(default=25.0, unit="°C")
 
 
 def test_field_defaults():
-    """State и telemetry handle возвращают default до первой записи."""
+    """State and telemetry handle return default before the first write."""
     dev = FieldDefaultsDevice()
     assert dev.state_field.get() == 42
     assert dev.config_field == "default_cfg"
     assert dev.telemetry_field.get() == 25.0
-    print("[OK] 8. State и telemetry handle возвращают default")
+    print("[OK] 8. State and telemetry handle return default")
+
 
 # =====================================================================
-# 9. DeviceMeta: поля из баз в порядке MRO, дочерний переопределяет родительский
+# 9. DeviceMeta: fields from databases in MRO order, child overrides parent
 # =====================================================================
+
 
 class ParentDevice(Device):
-    """Родительское устройство с полями."""
+    """Parent device with fields."""
+
     power: bool = state(default=False)
     brightness: int = state(default=100, min=0, max=255)
 
 
 class ChildDevice(ParentDevice):
-    """Дочернее устройство, добавляющее и переопределяющее поля."""
-    # Переопределение с тем же типом — без warning
+    """A child device that adds and overrides fields."""
+
+    # Overriding with the same type - without warning
     power: bool = state(default=True)
-    # Новое поле
+    # New field
     color: str = state(default="white")
 
 
 def test_metaclass_inheritance_and_override():
-    """DeviceMeta собирает поля из баз в порядке MRO, дочерний переопределяет.
+    """DeviceMeta collects fields from databases in MRO order, child overrides.
 
-    _merge_from_bases проходит по bases, собирает их Kamio_FIELDS,
-    потом накладывает own поля. Дочерние поля переопределяют родительские.
+    _merge_from_bases goes through bases, collects them Kamio_FIELDS,
+    then imposes own fields. Child fields override parent fields.
 
-    НЕПРАВИЛЬНО (если ожидается, что родительские поля недоступны в дочернем):
-        # Думаем, что ChildDevice имеет только power и color — но brightness тоже есть
+    WRONG (if parent fields are expected to be unavailable in child):
+        # We think that ChildDevice only has power and color - but there is brightness too
 
-    ПРАВИЛЬНО:
-        Понимать, что ChildDevice наследует ВСЕ поля родителя + свои.
+    CORRECT:
+        Understand that ChildDevice inherits ALL fields of the parent + its own.
     """
-    # ChildDevice наследует brightness от ParentDevice
-    assert "brightness" in ChildDevice.Kamio_FIELDS, "brightness унаследован от ParentDevice"
-    assert "color" in ChildDevice.Kamio_FIELDS, "color добавлен в ChildDevice"
+    # ChildDevice inherits brightness from ParentDevice
+    assert "brightness" in ChildDevice.Kamio_FIELDS, "brightness is inherited from ParentDevice"
+    assert "color" in ChildDevice.Kamio_FIELDS, "color added to ChildDevice"
 
-    # power переопределён: default=True (дочерний), не False (родительский)
+    # power overridden: default=True (child), not False (parent)
     child_power = ChildDevice.Kamio_FIELDS["power"]
     parent_power = ParentDevice.Kamio_FIELDS["power"]
-    assert child_power.default is True, "ChildDevice.power default=True (переопределено)"
-    assert parent_power.default is False, "ParentDevice.power default=False (оригинал)"
+    assert child_power.default is True, "ChildDevice.power default=True (overridden)"
+    assert parent_power.default is False, "ParentDevice.power default=False (original)"
 
-    # ParentDevice не имеет color
+    # ParentDevice has no color
     assert "color" not in ParentDevice.Kamio_FIELDS
 
-    print("[OK] 9. DeviceMeta: MRO наследование (brightness от родителя) + переопределение (power)")
+    print("[OK] 9. DeviceMeta: MRO inheritance (brightness from parent) + override (power)")
 
 
 # =====================================================================
-# 10. Переопределение поля с другим type/kind: WARNING, но применяется
+# 10. Overriding a field with a different type/kind: WARNING, but applies
 # =====================================================================
+
 
 class OriginalDevice(Device):
-    """Оригинальное устройство."""
+    """Original device."""
+
     level: int = state(default=1, choices=(1, 2, 3))
 
 
 class OverrideTypeDevice(OriginalDevice):
-    """Дочернее устройство, меняющее тип поля level с int на float."""
-    # Переопределение с другим типом: int → float → WARNING
+    """A child that changes the level field type from int to float."""
+
+    # Overriding with a different type: int → float → WARNING
     level: float = state(default=1.0, min=0.0, max=10.0)
 
 
 def test_field_override_different_type_warns():
-    """Переопределение поля с другим type/kind логирует WARNING, но применяется.
+    """Overriding a field with a different type/kind logs WARNING, but is applied.
 
-    _merge_from_bases сравнивает prev.python_type и prev.kind с новыми.
-    Если они отличаются — логируется WARNING, но поле всё равно заменяется.
+    _merge_from_bases compares prev.python_type and prev.kind with the new ones.
+    If they differ, WARNING is logged, but the field is still replaced.
 
-    НЕПРАВИЛЬНО (если ожидается, что переопределение с другим типом блокируется):
-        # Думаем, что level остаётся int — но он заменён на float
+    WRONG (if overriding with a different type is expected to block):
+        # We think that level remains int - but it is replaced by float
 
-    ПРАВИЛЬНО:
-        Понимать, что WARNING — это только уведомление, поле всё равно заменяется.
+    CORRECT:
+        Understand that WARNING is only a notification; the field is still replaced.
     """
-    # Проверяем, что поле переопределено
+    # Checking that the field is overridden
     field = OverrideTypeDevice.Kamio_FIELDS["level"]
-    assert field.python_type is float, f"level python_type должен быть float, не {field.python_type}"
-    assert field.default == 1.0, f"level default должен быть 1.0, не {field.default}"
-    assert field.min == 0.0 and field.max == 10.0, "level min/max от переопределения"
+    assert field.python_type is float, f"level python_type should be float, not {field.python_type}"
+    assert field.default == 1.0, f"level default should be 1.0, not {field.default}"
+    assert field.min == 0.0 and field.max == 10.0, "level min/max from override"
 
-    # Оригинальное поле было int с choices
+    # The original field was an int with choices
     orig_field = OriginalDevice.Kamio_FIELDS["level"]
     assert orig_field.python_type is int
     assert orig_field.choices is not None
 
-    # Переопределённое поле потеряло choices (они не переданы в override)
-    assert field.choices is None, "Переопределённое поле потеряло choices"
+    # The overridden field has lost its choices (they are not passed to override)
+    assert field.choices is None, "Overridden field has lost choices"
 
-    print("[OK] 10. Переопределение level: int→float — WARNING логируется, поле заменено")
+    print("[OK] 10. Redefining level: int→float - WARNING is logged, the field is replaced")
 
 
 # =====================================================================
-# 11. Неразрешимая аннотация поля → TypeError при создании класса
+# 11. Unresolved field annotation → TypeError when creating a class
 # =====================================================================
 
 
 def test_unresolvable_field_annotation_fails():
-    """Неразрешимая аннотация поля → TypeError, класс не создаётся.
+    """Unresolved field annotation → TypeError, class not created.
 
-    DeviceMeta разрешает type hints через get_type_hints(cls). Если аннотация
-    не относится к полю и не разрешается (напр. приватные атрибуты миксинов),
-    DeviceMeta разрешает аннотации полей поодиночке. Если аннотация самого
-    поля не разрешима — класс не создаётся: TypeError, а не молчаливая строка
-    в python_type.
+    DeviceMeta allows type hints via get_type_hints(cls). If the annotation
+    does not belong to a field and is not allowed (e.g. private attributes of mixins),
+    DeviceMeta allows field annotations individually. If the annotation itself
+    fields is not resolvable - the class is not created: TypeError, not a silent string
+    in python_type.
 
-    НЕПРАВИЛЬНО (устаревшее поведение):
-        # Думаем, что класс с неразрешимой аннотацией поля создастся —
-        # fallback больше не подставляет raw annotation в python_type
+    WRONG (deprecated behavior):
+        # We think that a class with an unresolvable field annotation will be created -
+        # fallback no longer substitutes raw annotation into python_type
 
-    ПРАВИЛЬНО:
-        Неразрешимая аннотация поля → TypeError на этапе class definition.
-        Разрешимый forward reference разрешается нормально.
+    CORRECT:
+        Unresolved field annotation → TypeError at class definition stage.
+        Resolvable forward reference resolves normally.
     """
-    # Неразрешимый forward reference → TypeError при создании класса
+    # Unresolved forward reference -> TypeError when creating a class
     try:
+
         class ForwardRefDevice(Device):
-            """Устройство с forward reference, который не разрешается."""
-            # "NonExistentType" — имя, которое не существует в области видимости
+            """A device with a forward reference that is not allowed."""
+
+            # "NonExistentType" - a name that does not exist in scope
             data: "NonExistentType" = state(default=None)  # noqa: F821
+
     except TypeError as e:
         assert "NonExistentType" in str(e) or "data" in str(e)
     else:
-        raise AssertionError("Ожидали TypeError для неразрешимой аннотации")
+        raise AssertionError("Expected TypeError for unresolvable annotation")
 
-    # Разрешимый forward reference (напр. отложенная ссылка) — работает
+    # Resolvable forward reference (eg deferred reference) - works
     class LateRefDevice(Device):
         data: "int" = state(default=0)
 
     assert LateRefDevice.Kamio_FIELDS["data"].python_type is int
 
-    print("[OK] 11. Неразрешимая аннотация поля → TypeError; разрешимый ref разрешается")
+    print("[OK] 11. Unresolved field annotation → TypeError; resolvable ref resolves")
 
 
 # =====================================================================
-# Главная функция
+# Main function
 # =====================================================================
+
 
 def main():
     print("=" * 70)
-    print("16 — Lifecycle Ordering: порядок жизненного цикла Kamio")
+    print("16 - Lifecycle Ordering: Kamio Lifecycle Order")
     print("=" * 70)
     print()
 
@@ -536,7 +565,7 @@ def main():
 
     print()
     print("=" * 70)
-    print("Все тесты прошли! Все поведения подтверждены.")
+    print("All tests passed! All behaviors are confirmed.")
     print("=" * 70)
 
 

@@ -1,31 +1,32 @@
-"""Глубокий разбор всех «тихих» (silent) отказов в Kamio IoT-фреймворке.
+"""An in-depth analysis of all “silent” failures in the Kamio IoT framework.
 
-Этот файл — НЕ базовый туториал. Он документирует каждый случай, когда
-ошибка, невалидные данные или нестандартная ситуация обрабатывается
-молча — без исключения, без WARNING, или с пониженным уровнем логирования.
-Разработчики фреймворка и прикладных модулей ДОЛЖНЫ знать об этих
-поведениях, иначе баги будут невидимы в продакшене.
+This file is NOT a basic tutorial. He documents every time
+an error, invalid data or a non-standard situation is being processed
+silently - without exception, without WARNING, or with a reduced logging level.
+Framework and application module developers MUST be aware of these
+behaviors, otherwise the bugs will be invisible in production.
 
-Список тихих отказов:
+List of silent failures:
 
-1.  Прямое присваивание state-полю: AttributeError (запрещено, нужен set())
-2.  Ошибка driver.execute в handle_state: in-memory update пропускается,
-    логируется, НЕ пробрасывается
-3.  Неизвестные/незаписываемые поля в handle_state: DEBUG, тихо игнорируются
-4.  Неизвестный тип envelope в DeviceHandler.__call__: тихо игнорируется (нет лога)
-5.  Ошибка отправки error ACK: логируется, но проглатывается
-6.  Невалидный envelope from_json: возвращает None
-7.  Envelope data/meta не dict: тихо становится пустым dict
-8.  EventBus filter exception: подписчик пропускается
-9.  Ошибка driver.read при публикации telemetry: пробрасывается, кэш не публикуется
-10. NaN/None telemetry: тихо фильтруется
-11. Hot reload handler error: логируется, но считается «обработанным»
-12. Plugin rule removal failure: warning, правило остаётся «осиротевшим»
-13. HA discovery: device без node тихо возвращает (return)
-14. Mock driver read возвращает raw value (не dict)
+1. Direct assignment to a state field: AttributeError (prohibited, set() is required)
+2. Error driver.execute in handle_state: in-memory update is skipped,
+    logged, NOT forwarded
+3. Unknown/unwritable fields in handle_state: DEBUG, silently ignored
+4. Unknown envelope type in DeviceHandler.__call__: silently ignored (no log)
+5. Error sending error ACK: logged, but swallowed
+6. Invalid envelope from_json: returns None
+7. Envelope data/meta is not a dict: silently becomes an empty dict
+8. EventBus filter exception: subscriber is skipped
+9. Driver.read error when publishing telemetry: forwarded, cache not published
+10. NaN/None telemetry: quietly filtered
+11. Hot reload handler error: logged, but considered “processed”
+12. Plugin rule removal failure: warning, the rule remains “orphaned”
+13. HA discovery: device without node quietly returns (return)
+14. Mock driver read returns raw value (not dict)
 
-Все примеры запускаются БЕЗ MQTT-брокера — используются моки и assertions.
+All examples are run WITHOUT an MQTT broker - mocks and assertions are used.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -53,11 +54,12 @@ logging.basicConfig(level=logging.DEBUG, format="%(name)s | %(levelname)s | %(me
 
 
 # ---------------------------------------------------------------------------
-# Вспомогательные классы
+# Helper classes
 # ---------------------------------------------------------------------------
 
+
 class _MockMqttClient:
-    """Мок MQTT-клиента для тестирования без брокера."""
+    """Mock MQTT client for testing without a broker."""
 
     def __init__(self):
         self.subscribed: list[str] = []
@@ -75,7 +77,7 @@ class _MockMqttClient:
 
 
 class _MockDeviceNode:
-    """Мок DeviceNode для тестирования DeviceHandler."""
+    """DeviceNode mock for testing DeviceHandler."""
 
     def __init__(self, device_id: str = "test_device"):
         self.device_id = device_id
@@ -91,11 +93,13 @@ class _MockDeviceNode:
 
 
 # ---------------------------------------------------------------------------
-# Тестовые устройства
+# Test devices
 # ---------------------------------------------------------------------------
 
+
 class _Light(Device):
-    """Тестовое устройство с writable state и telemetry полями."""
+    """Test device with writable state and telemetry fields."""
+
     power: bool = state(default=False, writable=True)
     brightness: int = state(default=100, min=0, max=255, writable=True)
     read_only: int = state(default=42, writable=False)
@@ -109,11 +113,11 @@ class _Light(Device):
 
 
 class _FailingDriver(MockHardwareDriver):
-    """Драйвер, который всегда падает на execute и read."""
+    """A driver that always crashes on execute and read."""
 
     def __init__(self):
         super().__init__(latency_range=(0, 0), failure_rate=0.0)
-        self.connected = True  # имитируем подключённое состояние
+        self.connected = True  # simulate connected state
 
     async def execute(self, command_name: str, params: dict) -> dict:
         raise RuntimeError("Hardware failure: relay stuck")
@@ -123,29 +127,30 @@ class _FailingDriver(MockHardwareDriver):
 
 
 class _RawValueDriver(MockHardwareDriver):
-    """Драйвер, read() которого возвращает raw value, а не dict с ключом 'data'."""
+    """A driver whose read() returns a raw value rather than a dict with the 'data' key."""
 
     def __init__(self):
         super().__init__(latency_range=(0, 0), failure_rate=0.0)
         self.connected = True
 
     async def read(self, field_name: str, params: Optional[dict] = None) -> Any:
-        # Возвращает raw value, а не {"status": "ok", "data": ...}
+        # Returns raw value, not {"status": "ok", "data": ...}
         return 23.5
 
 
 # ---------------------------------------------------------------------------
-# Тесты
+# Tests
 # ---------------------------------------------------------------------------
 
+
 class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
-    """Все тихие отказы фреймворка."""
+    """All silent failures of the framework."""
 
     # ======================================================================
-    # 1. Прямое присваивание state-полю: AttributeError
+    # 1. Direct assignment to a state field: AttributeError
     # ======================================================================
     async def test_01_state_assignment_rejected(self):
-        """Прямое присваивание не меняет состояние и не публикуется."""
+        """Direct assignment does not change state and is not published."""
         light = _Light()
         light.node = _MockDeviceNode("light_1")
         with self.assertRaisesRegex(AttributeError, "ctx.set_state"):
@@ -158,135 +163,127 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(light.node.published), 1)
 
     # ======================================================================
-    # 2. Driver execute failure: in-memory update пропускается
+    # 2. Driver execute failure: in-memory update is skipped
     # ======================================================================
     async def test_02_driver_execute_failure_skips_in_memory_update(self):
-        """Ошибка driver.execute в handle_state: in-memory update пропускается.
+        """Error driver.execute in handle_state: in-memory update skipped.
 
-        Когда драйвер падает на set_<field>, handle_state:
-        - логирует ERROR
-        - пропускает (continue) in-memory обновление
-        - НЕ пробрасывает исключение
-        - Поле остаётся со старым значением
+        When the driver falls on set_<field>, handle_state:
+        - logs ERROR
+        - skips (continues) in-memory update
+        - DOES NOT raise an exception
+        - The field remains with the old value
 
-        НЕВЕРНО: рассчитывать, что handle_state пробросит ошибку драйвера.
-        ПРАВИЛЬНО: проверять возвращаемый dict (applied_changes) — поле
-        не будет в нём, если драйвер отклонил изменение.
+        WRONG: expect handle_state to throw a driver error.
+        CORRECT: check the returned dict (applied_changes) - field
+        will not be there if the driver rejected the change.
         """
         driver = _FailingDriver()
         light = _Light(driver=driver)
         light.node = _MockDeviceNode("light_1")
 
-        # brightness=100 по умолчанию
+        # brightness=100 by default
         self.assertEqual(light.brightness.get(), 100)
 
-        # Пытаемся изменить brightness через handle_state
-        # Драйвер упадёт → in-memory update пропущен → исключение НЕ пробрасывается
+        # Trying to change brightness via handle_state
+        # The driver will crash → in-memory update is skipped → exception is NOT raised
         applied = await light.handle_state({"brightness": 200})
 
-        # applied_changes пуст — изменение не применено
-        self.assertEqual(
-            applied, {},
-            "Applied changes должны быть пустыми, т.к. драйвер упал"
-        )
+        # applied_changes is empty - the change has not been applied
+        self.assertEqual(applied, {}, "Applied changes should be empty, because driver fell")
 
-        # Значение осталось прежним — in-memory update пропущен
+        # The value remains the same - in-memory update is skipped
         self.assertEqual(
-            light.brightness.get(), 100,
-            "Значение не должно измениться при ошибке драйвера"
+            light.brightness.get(), 100, "The value should not change if there is a driver error"
         )
 
     # ======================================================================
     # 3. Unknown/non-writable fields in handle_state: DEBUG, silently ignored
     # ======================================================================
     async def test_03_unknown_and_non_writable_fields_silently_ignored(self):
-        """Неизвестные и незаписываемые поля в handle_state логируются на DEBUG и пропускаются.
+        """Unknown and unwritable fields in handle_state are logged to DEBUG and skipped.
 
-        handle_state принимает dict, но применяет только writable state поля.
-        Неизвестные поля → DEBUG лог, пропуск.
-        Незаписываемые поля (writable=False) → DEBUG лог, пропуск.
-        Config/telemetry поля → тоже пропуск (kind != "state").
+        handle_state accepts a dict, but only applies writable state fields.
+        Unknown fields → DEBUG log, skip.
+        Unwritable fields (writable=False) → DEBUG log, skip.
+        Config/telemetry fields → also skipped (kind != "state").
 
-        НЕВЕРНО: передавать в handle_state config или telemetry поля.
-        ПРАВИЛЬНО: использовать handle_config для config полей.
+        WRONG: Pass in handle_state config or telemetry fields.
+        CORRECT: use handle_config for config fields.
         """
         light = _Light()
         light.node = _MockDeviceNode("light_1")
 
-        # Передаём неизвестное поле, незаписываемое поле и config поле
-        applied = await light.handle_state({
-            "unknown_field": 123,       # неизвестное → DEBUG, пропуск
-            "read_only": 999,           # writable=False → DEBUG, пропуск
-            "setpoint": 25.0,           # config, не state → DEBUG, пропуск
-            "power": True,              # writable state → применяется
-        })
-
-        # Только power применён
-        self.assertEqual(
-            applied, {"power": True},
-            "Только writable state поля должны применяться"
+        # Passing unknown field, non-writable field and config field
+        applied = await light.handle_state(
+            {
+                "unknown_field": 123,  # unknown → DEBUG, skip
+                "read_only": 999,  # writable=False → DEBUG, skip
+                "setpoint": 25.0,  # config, not state → DEBUG, skip
+                "power": True,  # writable state → applied
+            }
         )
-        # read_only не изменился
+
+        # Only power applied
+        self.assertEqual(applied, {"power": True}, "Only writable state fields should be applied")
+        # read_only hasn't changed
         self.assertEqual(light.read_only.get(), 42)
-        # setpoint не изменился (это config, не state)
+        # setpoint has not changed (this is config, not state)
         self.assertEqual(light.setpoint, 22.0)
 
     # ======================================================================
     # 4. Unknown envelope type: silently ignored (no log at all)
     # ======================================================================
     async def test_04_unknown_envelope_type_silently_ignored(self):
-        """Неизвестный тип envelope в DeviceHandler.__call__ тихо игнорируется.
+        """The unknown envelope type in DeviceHandler.__call__ is silently ignored.
 
-        DeviceHandler._handlers содержит только известные типы.
-        Если приходит envelope с типом, которого нет в _handlers,
-        handler = None, и тело if handler is not None просто пропускается.
-        Никакого лога, никакого исключения.
+        DeviceHandler._handlers contains only known types.
+        If an envelope arrives with a type that is not in _handlers,
+        handler = None, and the body of if handler is not None is simply skipped.
+        No log, no exception.
 
-        НЕВЕРНО: рассчитывать на ошибку или лог при неизвестном типе.
-        ПРАВИЛЬНО: валидировать тип на уровне приёма (mqtt_nodes).
+        WRONG: count on an error or log for an unknown type.
+        CORRECT: validate the type at the receive level (mqtt_nodes).
         """
         light = _Light()
         node = _MockDeviceNode("light_1")
         light.node = node
         handler = DeviceHandler(light, node, state_manager=None, debug=False)
 
-        # Создаём envelope с UNKNOWN типом
+        # Create an envelope with UNKNOWN type
         env = Envelope(
             source="external",
             type=EnvelopeType.UNKNOWN,
             data={"something": "value"},
         )
 
-        # __call__ не должен выбросить исключение
-        # и не должен ничего сделать (handler = None)
+        # __call__ should not raise an exception
+        # and shouldn't do anything (handler = None)
         await handler(env)
 
-        # Ничего не опубликовано в ответ
-        self.assertEqual(
-            len(node.published), 0,
-            "UNKNOWN тип не должен вызывать никакой обработки"
-        )
+        # Nothing posted in response
+        self.assertEqual(len(node.published), 0, "UNKNOWN type should not cause any processing")
 
     # ======================================================================
     # 5. Error ACK send failure: logged but swallowed
     # ======================================================================
     async def test_05_error_ack_send_failure_swallowed(self):
-        """Ошибка отправки error ACK логируется, но проглатывается.
+        """The error sending error ACK is logged, but swallowed.
 
-        Когда DeviceHandler.__call__ ловит исключение и пытается отправить
-        error ACK через send_error(), а publish тоже падает, ошибка отправки
-        логируется на ERROR, но НЕ пробрасывается. Оригинальная ошибка
-        теряется полностью.
+        When DeviceHandler.__call__ catches the exception and tries to send
+        error ACK via send_error(), and publish also crashes, sending error
+        logs to ERROR, but is NOT forwarded. Original error
+        is completely lost.
 
-        НЕВЕРНО: рассчитывать, что ошибка публикации ACK дойдёт до вызывающего.
-        ПРАВИЛЬНО: использовать debug=True для проброса оригинальной ошибки.
+        WRONG: Expect an ACK publishing error to reach the caller.
+        CORRECT: use debug=True to forward the original error.
         """
         light = _Light()
         node = _MockDeviceNode("light_1")
         light.node = node
         handler = DeviceHandler(light, node, state_manager=None, debug=False)
 
-        # Подменяем _handle_state чтобы он выбросил исключение
+        # We replace _handle_state so that it throws an exception
         original_state_handler = handler._handlers[EnvelopeType.DEVICE_STATE]
 
         async def _failing_state_handler(env):
@@ -294,7 +291,7 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
 
         handler._handlers[EnvelopeType.DEVICE_STATE] = _failing_state_handler
 
-        # Подменяем node.publish чтобы он тоже падал при отправке ACK
+        # We replace node.publish so that it also crashes when sending an ACK
         async def _failing_publish(env, retain=False):
             raise ConnectionError("MQTT broker unreachable")
 
@@ -302,117 +299,125 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
 
         env = Envelope.state(source="external", data={"power": True})
 
-        # __call__ НЕ должен выбросить — обе ошибки проглатываются
+        # __call__ should NOT be thrown - both errors are swallowed
         await handler(env)
 
-        # С debug=True оригинальная ошибка пробрасывается
+        # With debug=True the original error is raised
         handler.debug = True
-        with self.assertRaises(RuntimeError, msg="debug=True должен пробросить ошибку"):
+        with self.assertRaises(RuntimeError, msg="debug=True should throw an error"):
             await handler(env)
 
     # ======================================================================
     # 6. Invalid envelope from_json: returns None
     # ======================================================================
     async def test_06_invalid_envelope_from_json_returns_none(self):
-        """Невалидный JSON или структура возвращает None из from_json.
+        """Invalid JSON or structure returns None from from_json.
 
-        Envelope.from_json ловит JSONDecodeError, UnicodeDecodeError,
-        TypeError, ValueError, KeyError, AttributeError и даже Exception.
-        Во всех случаях возвращает None — тихо, без проброса.
+        Envelope.from_json catches JSONDecodeError, UnicodeDecodeError,
+        TypeError, ValueError, KeyError, AttributeError and even Exception.
+        In all cases it returns None - quietly, without forwarding.
 
-        НЕВЕРНО: вызывать from_json без проверки результата на None.
-        ПРАВИЛЬНО: всегда проверять `if env is None: return/handle`.
+        WRONG: Call from_json without checking the result for None.
+        CORRECT: always check `if env is None: return/handle`.
         """
-        # Невалидный JSON
+        # Invalid JSON
         result = Envelope.from_json("not json at all")
-        self.assertIsNone(result, "Невалидный JSON должен вернуть None")
+        self.assertIsNone(result, "Invalid JSON should return None")
 
-        # Пустая строка
+        # Empty string
         result = Envelope.from_json("")
-        self.assertIsNone(result, "Пустая строка должна вернуть None")
+        self.assertIsNone(result, "An empty string should return None")
 
-        # Невалидные bytes
+        # Invalid bytes
         result = Envelope.from_json(b"\xff\xfe not utf8")
-        self.assertIsNone(result, "Невалидные bytes должны вернуть None")
+        self.assertIsNone(result, "Invalid bytes should return None")
 
-        # Валидный JSON, но не объект (массив)
+        # Valid JSON, but not an object (array)
         result = Envelope.from_json("[1, 2, 3]")
-        # from_dict вызывается с list → d.get() упадёт → None
-        self.assertIsNone(result, "JSON-массив должен вернуть None")
+        # from_dict is called with list -> d.get() will fail -> None
+        self.assertIsNone(result, "JSON array should return None")
 
-        # ПРАВИЛЬНО: валидный envelope
+        # CORRECT: valid envelope
         valid = Envelope.state(source="dev1", data={"power": True})
         env = Envelope.from_json(valid.to_json())
-        self.assertIsNotNone(env, "Валидный envelope не должен быть None")
+        self.assertIsNotNone(env, "A valid envelope must not be None")
         self.assertEqual(env.data, {"power": True})
 
     # ======================================================================
     # 7. Envelope data/meta not dict: silently becomes empty dict
     # ======================================================================
     async def test_07_envelope_data_meta_not_dict_becomes_empty(self):
-        """Envelope data/meta не dict: тихо становится пустым dict.
+        """Envelope data/meta is not a dict: silently becomes an empty dict.
 
-        Envelope.from_dict проверяет isinstance(raw_data, dict).
-        Если data — строка, список или число, оно заменяется на {}.
-        Аналогично для meta. Никакого предупреждения.
+        Envelope.from_dict checks for isinstance(raw_data, dict).
+        If data is a string, list, or number, it is replaced with {}.
+        Likewise for meta. No warning.
 
-        НЕВЕРНО: передавать data как строку и рассчитывать, что она сохранится.
-        ПРАВИЛЬНО: всегда передавать data как dict.
+        WRONG: Pass data as a string and expect it to be saved.
+        CORRECT: Always pass data as a dict.
         """
-        # data = строка (не dict)
-        env = Envelope.from_dict({
-            "source": "dev1",
-            "type": "ds",
-            "data": "not a dict",
-            "meta": "also not a dict",
-        })
+        # data = string (not dict)
+        env = Envelope.from_dict(
+            {
+                "source": "dev1",
+                "type": "ds",
+                "data": "not a dict",
+                "meta": "also not a dict",
+            }
+        )
         self.assertIsNotNone(env)
-        # data тихо стало пустым dict
-        self.assertEqual(env.data, {}, "data не-dict должно стать {}")
-        self.assertEqual(env.meta, {}, "meta не-dict должно стать {}")
+        # data quietly became empty dict
+        self.assertEqual(env.data, {}, "data non-dict should become {}")
+        self.assertEqual(env.meta, {}, "meta non-dict should become {}")
 
-        # data = число
-        env2 = Envelope.from_dict({
-            "source": "dev1",
-            "type": "ds",
-            "data": 42,
-        })
-        self.assertEqual(env2.data, {}, "data=42 должно стать {}")
+        # data = number
+        env2 = Envelope.from_dict(
+            {
+                "source": "dev1",
+                "type": "ds",
+                "data": 42,
+            }
+        )
+        self.assertEqual(env2.data, {}, "data=42 should become {}")
 
-        # data = список
-        env3 = Envelope.from_dict({
-            "source": "dev1",
-            "type": "ds",
-            "data": [1, 2, 3],
-        })
-        self.assertEqual(env3.data, {}, "data=[1,2,3] должно стать {}")
+        # data = list
+        env3 = Envelope.from_dict(
+            {
+                "source": "dev1",
+                "type": "ds",
+                "data": [1, 2, 3],
+            }
+        )
+        self.assertEqual(env3.data, {}, "data=[1,2,3] should become {}")
 
-        # data = None (отсутствует)
-        env4 = Envelope.from_dict({
-            "source": "dev1",
-            "type": "ds",
-        })
-        self.assertEqual(env4.data, {}, "data=None должно стать {}")
-        self.assertEqual(env4.meta, {}, "meta=None должно стать {}")
+        # data = None
+        env4 = Envelope.from_dict(
+            {
+                "source": "dev1",
+                "type": "ds",
+            }
+        )
+        self.assertEqual(env4.data, {}, "data=None should become {}")
+        self.assertEqual(env4.meta, {}, "meta=None should become {}")
 
     # ======================================================================
     # 8. EventBus filter exception: subscriber skipped
     # ======================================================================
     async def test_08_event_bus_filter_exception_skips_subscriber(self):
-        """Исключение в filter_fn EventBus: подписчик пропускается, ошибка логируется.
+        """Exception in filter_fn EventBus: the subscriber is skipped, the error is logged.
 
-        EventBus._invoke вызывает filter_fn(data). Если filter падает,
-        ошибка логируется на ERROR, подписчик НЕ вызывается, но другие
-        подписчики продолжают работать.
+        EventBus._invoke calls filter_fn(data). If filter falls,
+        the error is logged to ERROR, the subscriber is NOT called, but others
+        subscribers continue to work.
 
-        НЕВЕРНО: рассчитывать, что падающий filter остановит всю диспетчеризацию.
-        ПРАВИЛЬНО: оборачивать рискованные фильтры в try/except внутри filter_fn.
+        WRONG: Expect a falling filter to stop all dispatching.
+        CORRECT: Wrap risky filters in try/except inside filter_fn.
         """
         bus = EventBus()
         received: list[dict] = []
 
         def bad_filter(data: dict) -> bool:
-            # Падающий фильтр: KeyError
+            # Falling Filter: KeyError
             return data["nonexistent_key"] > 0
 
         async def subscriber_a(env: dict):
@@ -421,25 +426,22 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
         async def subscriber_b(env: dict):
             received.append({"b": env["data"].get("value")})
 
-        # subscriber_a с падающим фильтром
+        # subscriber_a with falling filter
         bus.subscribe("test_event", subscriber_a, filter_fn=bad_filter)
-        # subscriber_b без фильтра
+        # subscriber_b without filter
         bus.subscribe("test_event", subscriber_b)
 
         await bus.publish("test_event", {"value": 42})
 
-        # subscriber_a пропущен (фильтр упал), subscriber_b получил
-        self.assertEqual(
-            len(received), 1,
-            "Только subscriber_b должен получить событие"
-        )
+        # subscriber_a passed (filter fell), subscriber_b received
+        self.assertEqual(len(received), 1, "Only subscriber_b should receive the event")
         self.assertEqual(received[0], {"b": 42})
 
     # ======================================================================
     # 9. Driver read exception propagates; cached sample not published
     # ======================================================================
     async def test_09_driver_error_does_not_publish_cached_sample(self):
-        """Явное чтение не подменяет ошибку значением из кэша."""
+        """An explicit read does not replace the error with the value from the cache."""
         driver = _FailingDriver()
         light = _Light(driver=driver)
         light.node = _MockDeviceNode("light_1")
@@ -454,18 +456,19 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
     # 10. NaN/None telemetry: silently filtered
     # ======================================================================
     async def test_10_nan_and_none_telemetry_silently_filtered(self):
-        """NaN и None в telemetry тихо фильтруются.
+        """NaN and None in telemetry are quietly filtered.
 
-        publish_telemetry пропускает:
-        - None значения (continue)
-        - NaN float значения (val != val check, continue)
-        Но 0, False, "" (пустая строка) — ВКЛЮЧАЮТСЯ (falsy-but-valid).
+        publish_telemetry skips:
+        - None values (continue)
+        - NaN float values (val != val check, continue)
+        But 0, False, "" (empty string) - ENABLED (falsy-but-valid).
 
-        НЕВЕРНО: рассчитывать, что None или NaN попадут в telemetry payload.
-        ПРАВИЛЬНО: проверять значения перед публикацией или использовать
-        значения по умолчанию (например, 0.0 вместо None).
+        WRONG: expect None or NaN to end up in the telemetry payload.
+        CORRECT: check values before posting or use
+        default values (for example, 0.0 instead of None).
         """
-        # Создаём устройство с telemetry полями
+
+        # Creating a device with telemetry fields
         class _SensorDevice(Device):
             temp: float = telemetry(default=0.0, unit="°C")
             hum: float = telemetry(default=0.0, unit="%")
@@ -478,29 +481,29 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
         await dev.publish_telemetry(temp=float("nan"), hum=None, counter=0, flag=False)
         data = dev.node.published[-1].data
 
-        # temp (NaN) и hum (None) отфильтрованы
-        self.assertNotIn("temp", data, "NaN должен быть отфильтрован")
-        self.assertNotIn("hum", data, "None должен быть отфильтрован")
-        # counter (0) и flag (False) включены
-        self.assertIn("counter", data, "0 должен быть включён (falsy-but-valid)")
+        # temp (NaN) and hum (None) filtered
+        self.assertNotIn("temp", data, "NaN must be filtered")
+        self.assertNotIn("hum", data, "None must be filtered")
+        # counter (0) and flag (False) are enabled
+        self.assertIn("counter", data, "0 must be enabled (falsy-but-valid)")
         self.assertEqual(data["counter"], 0)
-        self.assertIn("flag", data, "False должен быть включён (falsy-but-valid)")
+        self.assertIn("flag", data, "False must be enabled (falsy-but-valid)")
         self.assertEqual(data["flag"], False)
 
     # ======================================================================
     # 11. Hot reload handler error: logged but "processed"
     # ======================================================================
     async def test_11_hot_reload_handler_error_logged_not_raised(self):
-        """Ошибка в hot-reload handler логируется, но считается «обработанной».
+        """The error in the hot-reload handler is logged, but is considered “handled”.
 
-        HotReloadManager._invoke_handler оборачивает вызов handler в try/except.
-        При ошибке логируется ERROR и публикуется событие "hot_reload_error",
-        но исключение НЕ пробрасывается. Менеджер продолжает работать.
+        HotReloadManager._invoke_handler wraps the handler call in try/except.
+        If an error occurs, ERROR is logged and the "hot_reload_error" event is published,
+        but the exception is NOT raised. The manager continues to work.
 
-        НЕВЕРНО: рассчитывать, что падающий handler остановит hot-reload.
-        ПРАВИЛЬНО: мониторить события "hot_reload_error" на EventBus.
+        WRONG: counting on a falling handler to stop hot-reload.
+        CORRECT: Monitor "hot_reload_error" events on EventBus.
         """
-        # Создаём минимальный мок app
+        # Creating a minimal mock app
         app = MagicMock()
         app.event_bus = EventBus()
         app._is_running = False
@@ -514,14 +517,11 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
         async def failing_handler(file_path: str):
             raise RuntimeError("Handler crashed on reload")
 
-        # Вызываем _invoke_handler напрямую
+        # Call _invoke_handler directly
         await manager._invoke_handler(failing_handler, "/fake/path.py")
 
-        # Ошибка не проброшена, но событие опубликовано
-        self.assertEqual(
-            len(errors_received), 1,
-            "Событие hot_reload_error должно быть опубликовано"
-        )
+        # Error not thrown, but event published
+        self.assertEqual(len(errors_received), 1, "The hot_reload_error event must be published")
         self.assertEqual(errors_received[0]["data"]["file_path"], "/fake/path.py")
         self.assertIn("Handler crashed", errors_received[0]["data"]["error"])
 
@@ -529,27 +529,27 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
     # 12. Plugin rule removal failure: warning, orphaned
     # ======================================================================
     async def test_12_plugin_rule_removal_failure_warning_orphaned(self):
-        """Ошибка удаления правила плагина: warning, правило остаётся «осиротевшим».
+        """Error deleting a plugin rule: warning, the rule remains “orphaned”.
 
-        PluginLoader._cleanup_context пытается удалить правила плагина через
-        app.remove_rule(rule_func). Если remove_rule падает, ошибка
-        логируется на WARNING, но очистка продолжается. Правило остаётся
-        в RuleEngine — оно «осиротевшее»: плагин выгружен, но правило работает.
+        PluginLoader._cleanup_context attempts to remove plugin rules via
+        app.remove_rule(rule_func). If remove_rule fails, error
+        logs to WARNING, but cleanup continues. The rule remains
+        in RuleEngine - it is “orphaned”: the plugin is unloaded, but the rule works.
 
-        НЕВЕРНО: рассчитывать, что unload_plugin гарантированно удалит все правила.
-        ПРАВИЛЬНО: проверять list_rules() после unload и логировать orphaned.
+        WRONG: Expect unload_plugin to be guaranteed to remove all rules.
+        CORRECT: check list_rules() after unload and log orphaned.
         """
         app = MagicMock()
         app.event_bus = EventBus()
         app.hooks = HooksManager()
 
-        # remove_rule будет падать
+        # remove_rule will crash
         async def failing_remove_rule(func):
             raise RuntimeError("Rule engine locked")
 
         app.remove_rule = failing_remove_rule
 
-        # add_rule возвращает функцию как есть
+        # add_rule returns the function as is
         app.add_rule = lambda func, **kw: func
 
         loader = PluginLoader(app)
@@ -564,70 +564,71 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
                 return "1.0.0"
 
             async def on_load(self, app, context=None):
-                # Регистрируем правило через context
+                # Registering the rule via context
                 async def my_rule(event: RuleEvent, app):
                     pass
+
                 context.add_rule(my_rule)
 
-        # Загружаем плагин
+        # Loading the plugin
         plugin = await loader.load_plugin(_TestPlugin)
         self.assertIn("test_plugin", loader.list_plugins())
 
-        # Выгружаем — remove_rule упадёт, но плагин всё равно выгрузится
+        # Unload - remove_rule will crash, but the plugin is still unloaded
         await loader.unload_plugin("test_plugin")
 
-        # Плагин выгружен
+        # Plugin unloaded
         self.assertNotIn("test_plugin", loader.list_plugins())
-        # Но правило осталось «осиротевшим» (warning в логах)
+        # But the rule remained “orphaned” (warning in the logs)
 
     # ======================================================================
     # 13. HA discovery: device without node silently returns
     # ======================================================================
     async def test_13_ha_discovery_device_without_node_returns(self):
-        """HA discovery: device без node тихо возвращает (return).
+        """HA discovery: device without node silently returns.
 
-        HADiscovery.announce проверяет `if not device.node` и делает return.
-        Для clear() — аналогично. Никакого исключения, только WARNING в announce.
+        HADiscovery.announce checks for `if not device.node` and returns.
+        For clear() it’s the same. No exception, only WARNING in announce.
 
-        НЕВЕРНО: вызывать announce() до регистрации устройства с node.
-        ПРАВИЛЬНО: проверять device.node перед вызовом или регистрировать
-        устройство сначала.
+        WRONG: Call announce() before registering the device with node.
+        CORRECT: check device.node before calling or register
+        device first.
         """
         discovery = HADiscovery()
         light = _Light()
-        # node не установлен (None)
+        # node is not installed (None)
 
         # announce: WARNING + return
         await discovery.announce(light)
-        # Ничего не произошло, исключений нет
+        # Nothing happened, no exceptions
 
-        # clear: тихий return (без WARNING)
+        # clear: silent return (no WARNING)
         await discovery.clear(light)
-        # Ничего не произошло
+        # Nothing happened
 
-        # ПРАВИЛЬНО: установить node перед announce
+        # CORRECT: install node before announce
         light.node = _MockDeviceNode("light_1")
         await discovery.announce(light)
-        # Теперь announce работает (публикует через node.publish_raw)
+        # Now announce works (publishes via node.publish_raw)
 
     # ======================================================================
     # 14. Mock driver read returns raw value (not dict)
     # ======================================================================
     async def test_14_mock_driver_read_returns_raw_value(self):
-        """Mock driver read возвращает raw value (не dict с ключом 'data').
+        """Mock driver read returns raw value (not a dict with key 'data').
 
-        Код устройства явно разбирает ответ выбранного драйвера.
+        The device code explicitly parses the response from the selected driver.
         """
         driver = _RawValueDriver()
         light = _Light(driver=driver)
         light.node = _MockDeviceNode("light_1")
 
-        # _RawValueDriver.read возвращает 23.5 (float, не dict)
+        # _RawValueDriver.read returns 23.5 (float, not dict)
         val = await driver.read("temperature")
-        self.assertEqual(val, 23.5, "Raw value должен быть возвращён как есть")
+        self.assertEqual(val, 23.5, "Raw value must be returned as is")
 
-        # Теперь проверим со стандартным MockHardwareDriver
-        # который возвращает self.state.get(field_name) — тоже raw value
+        # Now let's check with the standard MockHardwareDriver
+        # which returns self.state.get(field_name) - also raw value
         std_driver = MockHardwareDriver(latency_range=(0, 0))
         std_driver.connected = True
         std_driver.state["temperature"] = 18.5
@@ -636,9 +637,9 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
         light2.node = _MockDeviceNode("light_2")
 
         val2 = await std_driver.read("temperature")
-        self.assertEqual(val2, 18.5, "MockHardwareDriver тоже возвращает raw value")
+        self.assertEqual(val2, 18.5, "MockHardwareDriver also returns raw value")
 
-        # Если драйвер возвращает dict с "data", извлекается data
+        # If the driver returns a dict with "data", data is retrieved
         class _DictDriver(MockHardwareDriver):
             async def read(self, field_name, params=None):
                 return {"status": "ok", "data": 99.9}
@@ -650,7 +651,7 @@ class TestSilentFailures(unittest.IsolatedAsyncioTestCase):
 
         result = await dict_driver.read("temperature")
         val3 = result["data"]
-        self.assertEqual(val3, 99.9, "Dict с 'data' должен извлечь data")
+        self.assertEqual(val3, 99.9, "Dict with 'data' should extract data")
 
 
 if __name__ == "__main__":

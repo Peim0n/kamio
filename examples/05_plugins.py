@@ -1,24 +1,25 @@
 """
-05 — Плагины
+05 - Plugins
 =============
 
-Демонстрирует систему плагинов kamio: от создания собственных плагинов
-до загрузки встроенных и управления жизненным циклом.
+Demonstrates the kamio plugin system: from creating your own plugins
+to load builtins and lifecycle management.
 
-Запуск (требуется MQTT-брокер на localhost:1883)::
+Run (requires MQTT broker on localhost:1883)::
 
     python examples/05_plugins.py
 
-Что демонстрирует:
-    - Создание собственного плагина (Plugin subclass)
-    - Свойства name, version, description, dependencies
-    - Методы on_load, on_unload, subscribe_events, register_hooks
+What it demonstrates:
+    - Creating your own plugin (Plugin subclass)
+    - Properties name, version, description, dependencies
+    - Methods on_load, on_unload, subscribe_events, register_hooks
     - PluginContext: subscribe, register_hook, create_task, add_rule
-    - Плагин с зависимостями (автозагрузка зависимостей)
-    - Загрузка встроенных плагинов (LoggingPlugin, MetricsPlugin)
+    - Dependency plugin (dependency autoloading)
+    - Load built-in plugins (LoggingPlugin, MetricsPlugin)
     - load_plugin, unload_plugin, get_plugin, list_plugins
     - load_plugins_from_directory
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -30,7 +31,7 @@ from typing import Any, Dict, Optional
 from kamio import KamioApp, Device, Plugin, RuleEvent, command, state
 from kamio.plugins.loader import PluginContext
 
-# Встроенные плагины
+# Built-in plugins
 from kamio.plugins.builtin import LoggingPlugin, MetricsPlugin
 
 logging.basicConfig(
@@ -41,143 +42,144 @@ logger = logging.getLogger("plugins_demo")
 
 
 # =====================================================================
-# Пример 1: Простой плагин — уведомления о событиях устройств
+# Example 1: Simple plugin - notifications about device events
 # =====================================================================
+
 
 class DeviceAlertPlugin(Plugin):
     """
-    Плагин уведомлений: логирует добавление/удаление устройств
-    и изменения состояния.
+    Notification plugin: logs adding/removing devices
+    and state changes.
 
-    Демонстрирует:
-        - name, version, description (обязательные свойства)
-        - on_load / on_unload (жизненный цикл)
-        - subscribe_events (подписка на события через PluginContext)
-        - register_hooks (хуки жизненного цикла через PluginContext)
-        - configure() — приём конфигурации
+    Demonstrates:
+        - name, version, description (required properties)
+        - on_load / on_unload (lifecycle)
+        - subscribe_events (subscription to events via PluginContext)
+        - register_hooks (lifecycle hooks via PluginContext)
+        - configure() — receive configuration
     """
 
     @property
     def name(self) -> str:
-        """Уникальное имя плагина (используется как идентификатор)."""
+        """The unique name of the plugin (used as an identifier)."""
         return "device_alerts"
 
     @property
     def version(self) -> str:
-        """Версия плагина (рекомендуется semver)."""
+        """Plugin version (semver recommended)."""
         return "1.0.0"
 
     @property
     def description(self) -> str:
-        """Краткое описание для логов и UI."""
-        return "Уведомления о событиях устройств: добавление, удаление, изменение состояния."
+        """Brief description for logs and UI."""
+        return "Notifications about device events: adding, deleting, changing state."
 
     def __init__(self) -> None:
         super().__init__()
         self._alert_count: int = 0
 
     def configure(self, config: Dict[str, Any]) -> None:
-        """Применить конфигурацию. Вызывается ДО on_load.
+        """Apply configuration. Called BEFORE on_load.
 
-        config передаётся из load_plugin(plugin_class, config={...}).
+        config is passed from load_plugin(plugin_class, config={...}).
         """
         super().configure(config)
-        # Читаем настройки из конфигурации
+        # Reading the settings from the configuration
         self._log_state_changes: bool = config.get("log_state_changes", True)
 
     async def on_load(self, app: KamioApp, context: Optional[PluginContext] = None) -> None:
-        """Вызывается при загрузке плагина.
+        """Called when the plugin is loaded.
 
-        context — PluginContext, предоставляющий scoped API:
-            - context.subscribe(event_type, callback) — подписка на события
-            - context.register_hook(event_type, hook) — регистрация хука
-            - context.add_rule(func, **kwargs) — добавление правила
-            - context.create_task(coro) — фоновая задача
-        Все регистрации автоматически очищаются при выгрузке плагина.
+        context - PluginContext providing scoped API:
+            - context.subscribe(event_type, callback) — subscription to events
+            - context.register_hook(event_type, hook) — hook registration
+            - context.add_rule(func, **kwargs) — adding a rule
+            - context.create_task(coro) - background task
+        All registrations are automatically cleared when the plugin is unloaded.
         """
-        self.logger.info("DeviceAlertPlugin загружен")
+        self.logger.info("DeviceAlertPlugin loaded")
         self._alert_count = 0
 
     async def on_unload(self, app: KamioApp) -> None:
-        """Вызывается при выгрузке плагина.
+        """Called when the plugin is unloaded.
 
-        Очищайте ресурсы здесь. PluginContext автоматически отписывает
-        события и хуки, отменяет задачи — вручную делать это не нужно.
+        Clear resources here. PluginContext automatically unsubscribes
+        events and hooks, cancels tasks - no need to do this manually.
         """
-        self.logger.info(f"DeviceAlertPlugin выгружен (всего уведомлений: {self._alert_count})")
+        self.logger.info(f"DeviceAlertPlugin unloaded (total notifications: {self._alert_count})")
 
     def subscribe_events(self, context: PluginContext) -> None:
-        """Подписка на события EventBus. Вызывается автоматически после on_load.
+        """Subscription to EventBus events. Called automatically after on_load.
 
-        context.subscribe регистрирует callback и запоминает его
-        для автоматической отписки при unload.
+        context.subscribe registers the callback and remembers it
+        for automatic unsubscription when unload.
         """
-        # Подписываемся на события добавления/удаления устройств
+        # Subscribe to events of adding/removing devices
         context.subscribe("device_added", self._on_device_added)
         context.subscribe("device_removed", self._on_device_removed)
 
-        # Условная подписка — только если включено в конфигурации
+        # Conditional subscription - only if enabled in the configuration
         if self._log_state_changes:
             context.subscribe("device_state_changed", self._on_state_changed)
 
     def register_hooks(self, context: PluginContext) -> None:
-        """Регистрация хуков жизненного цикла. Вызывается автоматически после on_load.
+        """Registering lifecycle hooks. Called automatically after on_load.
 
-        context.register_hook регистрирует хук и запоминает его
-        для автоматического удаления при unload.
+        context.register_hook registers a hook and remembers it
+        for automatic removal when unload.
         """
-        # Хук срабатывает после старта приложения
+        # The hook is triggered after the application starts
         context.register_hook("on_after_start", self._on_app_started)
 
-    # --- Callback-методы ---
-    # Каждый подписчик получает конверт {"type", "ts", "data"} —
-    # payload события лежит в env["data"].
+    # --- Callback methods ---
+    # Each subscriber receives an envelope {"type", "ts", "data"} -
+    # The payload of the event is in env["data"].
 
     def _on_device_added(self, env: dict) -> None:
-        """Callback для события 'device_added'."""
+        """Callback for the 'device_added' event."""
         self._alert_count += 1
         data = env["data"]
         device_id = data.get("device_id", "?")
         device_type = data.get("device_type", "?")
-        self.logger.info(f"🔔 [плагин] Устройство добавлено: "
-                         f"id='{device_id}', type='{device_type}'")
+        self.logger.info(f"🔔 [plugin] Device added: " f"id='{device_id}', type='{device_type}'")
 
     def _on_device_removed(self, env: dict) -> None:
-        """Callback для события 'device_removed'."""
+        """Callback for the 'device_removed' event."""
         self._alert_count += 1
         device_id = env["data"].get("device_id", "?")
-        self.logger.info(f"🔔 [плагин] Устройство удалено: id='{device_id}'")
+        self.logger.info(f"🔔 [plugin] Device deleted: id='{device_id}'")
 
     def _on_state_changed(self, env: dict) -> None:
-        """Callback для события 'device_state_changed'."""
+        """Callback for the 'device_state_changed' event."""
         self._alert_count += 1
         data = env["data"]
         device_id = data.get("device_id", "?")
         field = data.get("field", "?")
         old_val = data.get("old_value")
         new_val = data.get("new_value")
-        self.logger.info(f"🔔 [плагин] Состояние изменено: "
-                         f"'{device_id}.{field}': {old_val} → {new_val}")
+        self.logger.info(
+            f"🔔 [plugin] State changed: " f"'{device_id}.{field}': {old_val} → {new_val}"
+        )
 
     async def _on_app_started(self, *args, **kwargs) -> None:
-        """Хук для события 'on_after_start'."""
-        self.logger.info("🔔 [плагин] Приложение запущено — "
-                         "DeviceAlertPlugin активен")
+        """Hook for the 'on_after_start' event."""
+        self.logger.info("🔔 [plugin] Application started - " "DeviceAlertPlugin active")
 
 
 # =====================================================================
-# Пример 2: Плагин с фоновой задачей и правилом через PluginContext
+# Example 2: Plugin with background task and rule via PluginContext
 # =====================================================================
+
 
 class HealthCheckPlugin(Plugin):
     """
-    Плагин мониторинга здоровья: периодически проверяет устройства
-    и публикует отчёт.
+    Health monitoring plugin: periodically checks devices
+    and publishes the report.
 
-    Демонстрирует:
-        - context.create_task() — фоновые задачи
-        - context.add_rule() — регистрация правил
-        - Взаимодействие с app.devices
+    Demonstrates:
+        - context.create_task() - background tasks
+        - context.add_rule() - registration of rules
+        - Interaction with app.devices
     """
 
     @property
@@ -190,7 +192,7 @@ class HealthCheckPlugin(Plugin):
 
     @property
     def description(self) -> str:
-        return "Периодическая проверка состояния всех устройств."
+        return "Periodic checking of the state of all devices."
 
     def __init__(self) -> None:
         super().__init__()
@@ -201,63 +203,62 @@ class HealthCheckPlugin(Plugin):
         self._check_interval = config.get("check_interval", 5.0)
 
     async def on_load(self, app: KamioApp, context: Optional[PluginContext] = None) -> None:
-        self.logger.info(f"HealthCheckPlugin загружен (интервал={self._check_interval}с)")
+        self.logger.info(f"HealthCheckPlugin loaded (interval={self._check_interval}s)")
 
-        # Запускаем фоновую задачу через PluginContext.
-        # При выгрузке плагина задача будет автоматически отменена.
+        # Start a background task via PluginContext.
+        # When unloading the plugin, the task will be automatically canceled.
         context.create_task(
             self._health_loop(app),
             name="health_check_loop",
         )
 
-        # Регистрируем правило через PluginContext.
-        # При выгрузке плагина правило будет автоматически удалено.
+        # Register the rule via PluginContext.
+        # When you unload the plugin, the rule will be automatically deleted.
         context.add_rule(
             self._on_any_state_change,
-            description="HealthCheck: логировать изменения состояния",
+            description="HealthCheck: log state changes",
         )
 
     async def on_unload(self, app: KamioApp) -> None:
-        self.logger.info("HealthCheckPlugin выгружен")
+        self.logger.info("HealthCheckPlugin unloaded")
 
     async def _health_loop(self, app: KamioApp) -> None:
-        """Фоновая задача: периодический опрос всех устройств."""
+        """Background task: periodically polling all devices."""
         try:
             while True:
                 await asyncio.sleep(self._check_interval)
                 device_count = len(app.devices)
                 device_ids = list(app.devices.keys())
                 self.logger.info(
-                    f"❤️ [health_check] Активных устройств: {device_count} "
-                    f"({', '.join(device_ids) if device_ids else 'нет'})"
+                    f"❤️ [health_check] Active devices: {device_count} "
+                    f"({', '.join(device_ids) if device_ids else 'none'})"
                 )
         except asyncio.CancelledError:
-            self.logger.debug("Health check loop отменён")
+            self.logger.debug("Health check loop canceled")
             raise
 
     async def _on_any_state_change(self, event: RuleEvent, app: KamioApp) -> None:
-        """Правило: срабатывает при любом изменении состояния любого устройства.
+        """Rule: triggers whenever the state of any device changes.
 
-        Зарегистрировано через context.add_rule() без device и fields,
-        поэтому срабатывает на все обновления.
+        Registered via context.add_rule() without device and fields,
+        therefore it works for all updates.
         """
         if event.kind == "event" and event.data:
-            self.logger.debug(
-                f"❤️ [health_check] Изменение на '{event.device_id}': {event.data}"
-            )
+            self.logger.debug(f"❤️ [health_check] Change to '{event.device_id}': {event.data}")
 
 
 # =====================================================================
-# Пример 3: Плагин с зависимостями
+# Example 3: Plugin with dependencies
 # =====================================================================
+
 
 class NotificationPlugin(Plugin):
     """
-    Плагин уведомлений, зависящий от device_alerts.
+    Notification plugin dependent on device_alerts.
 
-    Демонстрирует:
-        - dependencies — список имён плагинов, которые должны быть загружены
-        - Автоматическая загрузка зависимостей через register_class()
+    Demonstrates:
+        - dependencies — list of plugin names that should be loaded
+        - Automatic load of dependencies via register_class()
     """
 
     @property
@@ -270,48 +271,47 @@ class NotificationPlugin(Plugin):
 
     @property
     def description(self) -> str:
-        return "Отправка уведомлений (зависит от device_alerts)."
+        return "Sending notifications (depends on device_alerts)."
 
     @property
     def dependencies(self) -> list[str]:
-        """Имена плагинов, которые должны быть загружены ДО этого.
+        """Names of plugins that should be loaded BEFORE this.
 
-        PluginLoader автоматически загрузит зависимости, если они
-        зарегистрированы через plugin_loader.register_class(name, cls).
+        PluginLoader will automatically load dependencies if they exist
+        registered via plugin_loader.register_class(name, cls).
         """
         return ["device_alerts"]
 
     async def on_load(self, app: KamioApp, context: Optional[PluginContext] = None) -> None:
-        self.logger.info("NotificationPlugin загружен (зависимость: device_alerts)")
+        self.logger.info("NotificationPlugin loaded (dependency: device_alerts)")
 
-        # Проверяем, что зависимость действительно загружена
+        # Checking that the dependency is actually loaded
         alerts = app.get_plugin("device_alerts")
         if alerts:
-            self.logger.info(f"  Зависимость 'device_alerts' найдена: {alerts}")
+            self.logger.info(f"  Dependency 'device_alerts' found: {alerts}")
         else:
-            self.logger.warning("  Зависимость 'device_alerts' НЕ найдена!")
+            self.logger.warning("  Dependency 'device_alerts' NOT found!")
 
     async def on_unload(self, app: KamioApp) -> None:
-        self.logger.info("NotificationPlugin выгружен")
+        self.logger.info("NotificationPlugin unloaded")
 
     def subscribe_events(self, context: PluginContext) -> None:
         context.subscribe("device_added", self._notify)
 
     def _notify(self, env: dict) -> None:
         device_id = env["data"].get("device_id", "?")
-        self.logger.info(f"📧 [уведомление] Новое устройство: '{device_id}'")
+        self.logger.info(f"📧 [notice] New device: '{device_id}'")
 
 
 # =====================================================================
-# Пример 4: Плагин для загрузки из директории (файл-плагин)
+# Example 4: Plugin for load from a directory (plugin file)
 # =====================================================================
 
-# Этот код записывает временный .py-файл с плагином и загружает его
-# через load_plugins_from_directory. В реальном приложении плагины
-# лежат в отдельной папке (например, plugins/).
+# This code writes a temporary .py file with the plugin and loads it
+# via load_plugins_from_directory. In a real application, plugins
+# are located in a separate folder (for example, plugins/).
 
-PLUGIN_FILE_CONTENT = '''\
-"""Плагин из внешнего файла — загружается через load_plugins_from_directory."""
+PLUGIN_FILE_CONTENT = '''"""Plugin from an external file - loaded via load_plugins_from_directory."""
 from __future__ import annotations
 
 import logging
@@ -322,7 +322,7 @@ from kamio.plugins.loader import PluginContext
 
 
 class ExternalPlugin(Plugin):
-    """Простой плагин, загружаемый из .py-файла."""
+    """A simple plugin loaded from a .py file."""
 
     @property
     def name(self) -> str:
@@ -334,24 +334,25 @@ class ExternalPlugin(Plugin):
 
     @property
     def description(self) -> str:
-        return "Внешний плагин, загруженный из директории."
+        return "External plugin loaded from directory."
 
     async def on_load(self, app: KamioApp, context: Optional[PluginContext] = None) -> None:
-        self.logger.info("ExternalPlugin загружен из файла!")
+        self.logger.info("ExternalPlugin loaded from file!")
 
     async def on_unload(self, app: KamioApp) -> None:
-        self.logger.info("ExternalPlugin выгружен")
+        self.logger.info("ExternalPlugin unloaded")
 '''
 
 
 # =====================================================================
-# Устройство для демонстрации
+# Demonstration device
 # =====================================================================
 
-class DemoSwitch(Device):
-    """Простой переключатель для демонстрации событий плагинов."""
 
-    power: bool = state(default=False, writable=True, description="Питание")
+class DemoSwitch(Device):
+    """A simple switch to demonstrate plugin events."""
+
+    power: bool = state(default=False, writable=True, description="Food")
 
     @command
     async def toggle(self):
@@ -360,47 +361,48 @@ class DemoSwitch(Device):
 
 
 # =====================================================================
-# Основная функция
+# Main function
 # =====================================================================
 
+
 async def main():
-    logger.info("=== Демонстрация системы плагинов kamio ===\n")
+    logger.info("=== Demonstration of the kamio plugin system ===\n")
 
     app = KamioApp(mqtt_broker="mqtt://localhost:1883", client_id="plugins_demo")
 
-    # --- Регистрируем классы плагинов для разрешения зависимостей ---
-    # register_class позволяет PluginLoader автоматически загружать
-    # зависимости по имени при загрузке плагина.
+    # --- Register plugin classes to resolve dependencies ---
+    # register_class allows PluginLoader to automatically load
+    # dependencies by name when loading the plugin.
     app.plugin_loader.register_class("device_alerts", DeviceAlertPlugin)
 
-    # --- Загрузка плагина 1: DeviceAlertPlugin (с конфигурацией) ---
-    logger.info("--- Загрузка DeviceAlertPlugin ---")
+    # --- Load plugin 1: DeviceAlertPlugin (with configuration) ---
+    logger.info("--- Load DeviceAlertPlugin ---")
     await app.load_plugin(
         DeviceAlertPlugin,
         config={"log_state_changes": True},
     )
 
-    # --- Загрузка плагина 2: HealthCheckPlugin ---
-    logger.info("--- Загрузка HealthCheckPlugin ---")
+    # --- Load plugin 2: HealthCheckPlugin ---
+    logger.info("--- Load HealthCheckPlugin ---")
     await app.load_plugin(
         HealthCheckPlugin,
         config={"check_interval": 5.0},
     )
 
-    # --- Загрузка плагина 3: NotificationPlugin (с автозагрузкой зависимости) ---
-    # NotificationPlugin зависит от "device_alerts".
-    # Поскольку device_alerts уже загружен, зависимость удовлетворена.
-    # Если бы он не был загружен, PluginLoader попытался бы загрузить его
-    # через register_class (мы зарегистрировали его выше).
-    logger.info("--- Загрузка NotificationPlugin (с зависимостью) ---")
-    # Регистрируем и сам класс для полноты демонстрации
+    # --- Load plugin 3: NotificationPlugin (with dependency autoloading) ---
+    # NotificationPlugin depends on "device_alerts".
+    # Since device_alerts is already loaded, the dependency is satisfied.
+    # If it wasn't loaded, PluginLoader would try to load it
+    # via register_class (we registered it above).
+    logger.info("--- Load NotificationPlugin (with dependency) ---")
+    # We also register the class itself for completeness of the demonstration.
     app.plugin_loader.register_class("notifications", NotificationPlugin)
     await app.load_plugin(NotificationPlugin)
 
-    # --- Загрузка встроенных плагинов ---
-    logger.info("--- Загрузка встроенных плагинов ---")
+    # --- Load built-in plugins ---
+    logger.info("--- Load built-in plugins ---")
 
-    # LoggingPlugin — логирование всех событий в ротируемый файл
+    # LoggingPlugin - logging all events to a rotating file
     await app.load_plugin(
         LoggingPlugin,
         config={
@@ -411,81 +413,82 @@ async def main():
         },
     )
 
-    # MetricsPlugin — сбор счётчиков событий в памяти
+    # MetricsPlugin - collecting event counters in memory
     await app.load_plugin(MetricsPlugin)
 
-    # --- Проверка списка загруженных плагинов ---
-    logger.info(f"\nЗагруженные плагины: {app.list_plugins()}")
+    # --- Checking the list of loaded plugins ---
+    logger.info(f"\nPlugins loaded: {app.list_plugins()}")
 
-    # --- Доступ к плагину по имени ---
+    # --- Access plugin by name ---
     alerts = app.get_plugin("device_alerts")
     if alerts:
-        logger.info(f"Плагин 'device_alerts': {alerts} v{alerts.version}")
+        logger.info(f"Plugin 'device_alerts': {alerts} v{alerts.version}")
 
     metrics = app.get_plugin("metrics")
     if metrics:
-        logger.info(f"Плагин 'metrics': {metrics} v{metrics.version}")
+        logger.info(f"Plugin 'metrics': {metrics} v{metrics.version}")
 
-    # --- Запуск приложения ---
-    logger.info("\n--- Запуск приложения ---")
+    # --- Start the application ---
+    logger.info("\n--- Start the application ---")
     await app.start()
 
-    # --- Создаём устройство (вызовет события device_added) ---
-    logger.info("\n--- Создание устройства ---")
+    # --- Create a device (will trigger device_added events) ---
+    logger.info("\n---Create a device ---")
     switch = await app.add_device("demo_switch", DemoSwitch)
 
-    # --- Изменяем состояние (вызовет device_state_changed) ---
-    logger.info("\n--- Изменение состояния ---")
+    # --- Change state (calls device_state_changed) ---
+    logger.info("\n--- Change state ---")
     await switch.handle_state({"power": True})
     await asyncio.sleep(0.5)
     await switch.handle_state({"power": False})
     await asyncio.sleep(0.5)
 
-    # --- Ждём срабатывания HealthCheckPlugin ---
-    logger.info("\n--- Ожидание health check (6 сек) ---")
+    # --- Waiting for HealthCheckPlugin to trigger ---
+    logger.info("\n--- Waiting for health check (6 sec) ---")
     await asyncio.sleep(6)
 
-    # --- Читаем метрики из MetricsPlugin ---
-    logger.info("\n--- Метрики ---")
+    # --- Reading metrics from MetricsPlugin ---
+    logger.info("\n--- Metrics ---")
     if metrics:
         all_metrics = await metrics.get_metrics()
         for event_type, count in all_metrics.items():
             logger.info(f"  {event_type}: {count}")
 
-    # --- Демонстрация выгрузки плагина ---
-    logger.info("\n--- Выгрузка плагина 'notifications' ---")
+    # --- Demonstration of unload plugin ---
+    logger.info("\n--- Unload 'notifications' plugin ---")
     await app.unload_plugin("notifications")
-    logger.info(f"Оставшиеся плагины: {app.list_plugins()}")
+    logger.info(f"Remaining plugins: {app.list_plugins()}")
 
-    # --- Демонстрация load_plugins_from_directory ---
-    logger.info("\n--- Загрузка плагинов из директории ---")
+    # --- Demo load_plugins_from_directory ---
+    logger.info("\n--- Load plugins from directory ---")
     with tempfile.TemporaryDirectory() as tmpdir:
-        # Записываем файл плагина
+        # Write the plugin file
         plugin_path = os.path.join(tmpdir, "external_plugin.py")
         with open(plugin_path, "w", encoding="utf-8") as f:
             f.write(PLUGIN_FILE_CONTENT)
 
-        # Загружаем все плагины из директории
+        # Loading all plugins from the directory
         loaded = await app.load_plugins_from_directory(tmpdir)
-        logger.info(f"Загружено из директории: {[p.name for p in loaded]}")
-        logger.info(f"Все плагины: {app.list_plugins()}")
+        logger.info(f"Loaded from directory: {[p.name for p in loaded]}")
+        logger.info(f"All plugins: {app.list_plugins()}")
 
-    # --- Останавливаем ---
-    logger.info("\n--- Завершение ---")
+    # --- Stop ---
+    logger.info("\n--- Completion ---")
     await app.stop()
-    logger.info("Демонстрация завершена")
+    logger.info("Demo complete")
 
 
 # =====================================================================
-# Дополнительные плагины для расширенных демонстраций
+# Additional plugins for advanced demos
 # =====================================================================
+
 
 class ValidatedConfigPlugin(Plugin):
-    """Плагин с валидацией конфигурации в configure().
+    """Plugin with configuration validation in configure().
 
-    Демонстрирует:
-        - configure() — проверка обязательных параметров
-        - Генерация ValueError при неверной конфигурации
+    Demonstrates:
+        - configure() - check required parameters
+        - Generation of ValueError if configuration is incorrect
     """
 
     @property
@@ -498,47 +501,47 @@ class ValidatedConfigPlugin(Plugin):
 
     @property
     def description(self) -> str:
-        return "Плагин с валидацией конфигурации в configure()."
+        return "Plugin with configuration validation in configure()."
 
     def __init__(self) -> None:
         super().__init__()
         self._max_devices: int = 10
 
     def configure(self, config: Dict[str, Any]) -> None:
-        """Валидация конфигурации ДО on_load.
+        """Configuration validation BEFORE on_load.
 
-        Если обязательные параметры отсутствуют или некорректны,
-        выбрасываем ValueError — плагин не будет загружен.
+        If required parameters are missing or incorrect,
+        throw a ValueError - the plugin will not be loaded.
         """
         super().configure(config)
 
-        # Проверяем обязательный параметр
+        # Checking a required parameter
         max_devices = config.get("max_devices")
         if max_devices is None:
-            raise ValueError("validated_config: параметр 'max_devices' обязателен")
+            raise ValueError("validated_config: parameter 'max_devices' is required")
 
         if not isinstance(max_devices, int) or max_devices <= 0:
             raise ValueError(
-                f"validated_config: 'max_devices' должен быть положительным int, "
-                f"получено {max_devices!r}"
+                f"validated_config: 'max_devices' must be a positive int, "
+                f"received {max_devices!r}"
             )
 
         self._max_devices = max_devices
         self.logger.info(f"validated_config: max_devices={self._max_devices}")
 
     async def on_load(self, app: KamioApp, context: Optional[PluginContext] = None) -> None:
-        self.logger.info(f"ValidatedConfigPlugin загружен (max_devices={self._max_devices})")
+        self.logger.info(f"ValidatedConfigPlugin loaded (max_devices={self._max_devices})")
 
     async def on_unload(self, app: KamioApp) -> None:
-        self.logger.info("ValidatedConfigPlugin выгружен")
+        self.logger.info("ValidatedConfigPlugin unloaded")
 
 
 class HookRegistrationPlugin(Plugin):
-    """Плагин с регистрацией нескольких хуков через register_hooks.
+    """Plugin with registration of several hooks via register_hooks.
 
-    Демонстрирует:
-        - register_hooks() — регистрация нескольких хуков жизненного цикла
-        - Хуки: on_after_start, on_device_added, on_device_removed
+    Demonstrates:
+        - register_hooks() - registering multiple life cycle hooks
+        - Hooks: on_after_start, on_device_added, on_device_removed
     """
 
     @property
@@ -551,40 +554,40 @@ class HookRegistrationPlugin(Plugin):
 
     @property
     def description(self) -> str:
-        return "Плагин с регистрацией нескольких хуков."
+        return "Plugin with registration of several hooks."
 
     async def on_load(self, app: KamioApp, context: Optional[PluginContext] = None) -> None:
-        self.logger.info("HookRegistrationPlugin загружен")
+        self.logger.info("HookRegistrationPlugin loaded")
 
     async def on_unload(self, app: KamioApp) -> None:
-        self.logger.info("HookRegistrationPlugin выгружен")
+        self.logger.info("HookRegistrationPlugin unloaded")
 
     def register_hooks(self, context: PluginContext) -> None:
-        """Регистрация нескольких хуков через PluginContext.
+        """Registering multiple hooks via PluginContext.
 
-        context.register_hook регистрирует хук и запоминает его
-        для автоматического удаления при unload.
+        context.register_hook registers a hook and remembers it
+        for automatic removal when unload.
         """
         context.register_hook("on_after_start", self._on_start)
         context.register_hook("on_device_added", self._on_device_added)
         context.register_hook("on_device_removed", self._on_device_removed)
 
     async def _on_start(self, *args, **kwargs) -> None:
-        self.logger.info("🔗 [hook_plugin] Приложение запущено")
+        self.logger.info("🔗 [hook_plugin] The application is running")
 
     async def _on_device_added(self, device: Device) -> None:
-        self.logger.info(f"🔗 [hook_plugin] Устройство добавлено: {device.node.device_id}")
+        self.logger.info(f"🔗 [hook_plugin] Device added: {device.node.device_id}")
 
     async def _on_device_removed(self, device: Device) -> None:
-        self.logger.info(f"🔗 [hook_plugin] Устройство удалено: {device.node.device_id}")
+        self.logger.info(f"🔗 [hook_plugin] Device removed: {device.node.device_id}")
 
 
 class RulePlugin(Plugin):
-    """Плагин, регистрирующий правило через context.add_rule.
+    """A plugin that registers a rule via context.add_rule.
 
-    Демонстрирует:
-        - context.add_rule() — регистрация правила автоматизации
-        - Правило автоматически удаляется при выгрузке плагина
+    Demonstrates:
+        - context.add_rule() — registration of an automation rule
+        - The rule is automatically deleted when the plugin is unloaded
     """
 
     @property
@@ -597,36 +600,36 @@ class RulePlugin(Plugin):
 
     @property
     def description(self) -> str:
-        return "Плагин, регистрирующий правило через PluginContext."
+        return "A plugin that registers a rule via PluginContext."
 
     async def on_load(self, app: KamioApp, context: Optional[PluginContext] = None) -> None:
-        self.logger.info("RulePlugin загружен")
+        self.logger.info("RulePlugin loaded")
 
-        # Регистрируем правило через PluginContext
-        # При выгрузке плагина правило будет автоматически удалено
+        # Registering a rule via PluginContext
+        # When you unload the plugin, the rule will be automatically deleted
         context.add_rule(
             self._on_state_change,
             device=DemoSwitch,
             fields=["power"],
-            description="RulePlugin: реакция на power",
+            description="RulePlugin: react to power",
         )
-        self.logger.info("  Правило зарегистрировано через context.add_rule()")
+        self.logger.info("  The rule is registered via context.add_rule()")
 
     async def on_unload(self, app: KamioApp) -> None:
-        self.logger.info("RulePlugin выгружен (правило авто-удалено)")
+        self.logger.info("RulePlugin unloaded (rule auto-deleted)")
 
     async def _on_state_change(self, event: RuleEvent, app: KamioApp) -> None:
-        """Правило: срабатывает при изменении power на DemoSwitch."""
+        """Rule: Triggered when power is changed on DemoSwitch."""
         power = event.get("power")
-        self.logger.info(f"📋 [rule_plugin] power изменён на '{event.device_id}': {power}")
+        self.logger.info(f"📋 [rule_plugin] power changed to '{event.device_id}': {power}")
 
 
 class BackgroundTaskPlugin(Plugin):
-    """Плагин с фоновой задачей через context.create_task.
+    """Plugin with a background task via context.create_task.
 
-    Демонстрирует:
-        - context.create_task() — запуск фоновой задачи
-        - Задача автоматически отменяется при выгрузке плагина
+    Demonstrates:
+        - context.create_task() - launch a background task
+        - The task is automatically canceled when the plugin is unloaded
     """
 
     @property
@@ -639,41 +642,41 @@ class BackgroundTaskPlugin(Plugin):
 
     @property
     def description(self) -> str:
-        return "Плагин с фоновой задачей через PluginContext."
+        return "Plugin with a background task via PluginContext."
 
     async def on_load(self, app: KamioApp, context: Optional[PluginContext] = None) -> None:
-        self.logger.info("BackgroundTaskPlugin загружен")
+        self.logger.info("BackgroundTaskPlugin loaded")
 
-        # Запускаем фоновую задачу через PluginContext
-        # При выгрузке плагина задача будет автоматически отменена
+        # Start a background task via PluginContext
+        # When unloading the plugin, the task will be automatically canceled
         context.create_task(
             self._background_loop(),
             name="bg_task_loop",
         )
-        self.logger.info("  Фоновая задача запущена через context.create_task()")
+        self.logger.info("  Background task started via context.create_task()")
 
     async def on_unload(self, app: KamioApp) -> None:
-        self.logger.info("BackgroundTaskPlugin выгружен (задача авто-отменена)")
+        self.logger.info("BackgroundTaskPlugin unloaded (task auto-cancelled)")
 
     async def _background_loop(self) -> None:
-        """Периодическая фоновая задача."""
+        """Periodic background task."""
         try:
             count = 0
             while True:
                 await asyncio.sleep(2)
                 count += 1
-                self.logger.info(f"🔄 [bg_task] Тик #{count}")
+                self.logger.info(f"🔄 [bg_task] Tick #{count}")
         except asyncio.CancelledError:
-            self.logger.debug("Фоновая задача отменена")
+            self.logger.debug("Background task canceled")
             raise
 
 
 class PluginLoadedSubscriber(Plugin):
-    """Плагин, подписывающийся на событие plugin_loaded.
+    """Plugin that subscribes to the plugin_loaded event.
 
-    Демонстрирует:
-        - subscribe_events() — подписка на событие plugin_loaded
-        - Реакция на загрузку других плагинов
+    Demonstrates:
+        - subscribe_events() — subscription to the plugin_loaded event
+        - Reaction to load of other plugins
     """
 
     @property
@@ -686,19 +689,19 @@ class PluginLoadedSubscriber(Plugin):
 
     @property
     def description(self) -> str:
-        return "Плагин, отслеживающий загрузку других плагинов."
+        return "A plugin that tracks the load of other plugins."
 
     async def on_load(self, app: KamioApp, context: Optional[PluginContext] = None) -> None:
-        self.logger.info("PluginLoadedSubscriber загружен")
+        self.logger.info("PluginLoadedSubscriber loaded")
 
     async def on_unload(self, app: KamioApp) -> None:
-        self.logger.info("PluginLoadedSubscriber выгружен")
+        self.logger.info("PluginLoadedSubscriber unloaded")
 
     def subscribe_events(self, context: PluginContext) -> None:
-        """Подписка на событие plugin_loaded.
+        """Subscribe to the plugin_loaded event.
 
-        PluginLoader публикует событие 'plugin_loaded' после
-        успешной загрузки каждого плагина.
+        PluginLoader publishes 'plugin_loaded' event after
+        successfully load each plugin.
         """
         context.subscribe("plugin_loaded", self._on_plugin_loaded)
         context.subscribe("plugin_unloaded", self._on_plugin_unloaded)
@@ -706,23 +709,23 @@ class PluginLoadedSubscriber(Plugin):
     def _on_plugin_loaded(self, env: dict) -> None:
         plugin_name = env["data"].get("plugin_name", "?")
         plugin_version = env["data"].get("plugin_version", "?")
-        self.logger.info(f"📡 [subscriber] Плагин загружен: {plugin_name} v{plugin_version}")
+        self.logger.info(f"📡 [subscriber] Plugin loaded: {plugin_name} v{plugin_version}")
 
     def _on_plugin_unloaded(self, env: dict) -> None:
         plugin_name = env["data"].get("plugin_name", "?")
-        self.logger.info(f"📡 [subscriber] Плагин выгружен: {plugin_name}")
+        self.logger.info(f"📡 [subscriber] Plugin loaded: {plugin_name}")
 
 
 class TransitiveDepPlugin(Plugin):
-    """Плагин с транзитивной зависимостью.
+    """Plugin with transitive dependency.
 
-    Зависит от 'notifications', который, в свою очередь, зависит
-    от 'device_alerts'. PluginLoader автоматически загружает
-    всю цепочку зависимостей.
+    Depends on 'notifications', which in turn depends
+    from 'device_alerts'. PluginLoader automatically loads
+    the entire chain of dependencies.
 
-    Демонстрирует:
-        - Транзитивная загрузка зависимостей
-        - Цикл A → B → C → A обнаруживается через _loading set
+    Demonstrates:
+        - Transitive load dependencies
+        - The cycle A → B → C → A is detected via the _loading set
     """
 
     @property
@@ -735,119 +738,122 @@ class TransitiveDepPlugin(Plugin):
 
     @property
     def description(self) -> str:
-        return "Плагин с транзитивной зависимостью (→ notifications → device_alerts)."
+        return "Plugin with transitive dependency (→ notifications → device_alerts)."
 
     @property
     def dependencies(self) -> list[str]:
-        # Зависит от notifications, который зависит от device_alerts
+        # Depends on notifications, which depends on device_alerts
         return ["notifications"]
 
     async def on_load(self, app: KamioApp, context: Optional[PluginContext] = None) -> None:
-        self.logger.info("TransitiveDepPlugin загружен (зависит от notifications)")
+        self.logger.info("TransitiveDepPlugin loaded (depends on notifications)")
 
-        # Проверяем всю цепочку зависимостей
+        # We check the entire chain of dependencies
         alerts = app.get_plugin("device_alerts")
         notifications = app.get_plugin("notifications")
         self.logger.info(
-            f"  Цепочка зависимостей: "
+            f"  Dependency chain: "
             f"device_alerts={'✅' if alerts else '❌'}, "
             f"notifications={'✅' if notifications else '❌'}"
         )
 
     async def on_unload(self, app: KamioApp) -> None:
-        self.logger.info("TransitiveDepPlugin выгружен")
+        self.logger.info("TransitiveDepPlugin unloaded")
 
 
 # =====================================================================
-# Демонстрация: плагин с configure() валидацией
+# Demo: plugin with configure() validation
 # =====================================================================
+
 
 async def demo_config_validation(app: KamioApp):
-    """Показывает валидацию конфигурации в configure()."""
-    logger.info("\n=== Демонстрация: плагин с configure() валидацией ===")
+    """Shows configuration validation in configure()."""
+    logger.info("\n=== Demo: plugin with configure() validation ===")
 
-    # --- Успешная загрузка с корректной конфигурацией ---
-    logger.info("--- Загрузка с корректной конфигурацией ---")
+    # --- Successful load with correct configuration ---
+    logger.info("--- Load with correct configuration ---")
     try:
         plugin = await app.load_plugin(
             ValidatedConfigPlugin,
             config={"max_devices": 25},
         )
-        logger.info(f"Плагин загружен: {plugin.name} v{plugin.version}")
+        logger.info(f"Plugin loaded: {plugin.name} v{plugin.version}")
     except ValueError as e:
-        logger.error(f"Неожиданная ошибка: {e}")
+        logger.error(f"Unexpected error: {e}")
 
-    # --- Ошибка при неверной конфигурации ---
-    logger.info("--- Загрузка с неверной конфигурацией (должна провалиться) ---")
+    # --- Error due to incorrect configuration ---
+    logger.info("--- Load with invalid configuration (should fail) ---")
     try:
         await app.load_plugin(
-            ValidatedConfigPlugin,  # тот же класс — вызовет "already loaded"
+            ValidatedConfigPlugin,  # the same class - will call "already loaded"
             config={"max_devices": -5},
         )
-        logger.error("ОШИБКА: должно было выбросить исключение")
+        logger.error("ERROR: should have raised an exception")
     except (ValueError, Exception) as e:
-        logger.info(f"✅ Ожидаемая ошибка: {e}")
+        logger.info(f"✅ Expected error: {e}")
 
-    # Выгружаем для последующих демонстраций
+    # Uploading for future demonstrations
     await app.unload_plugin("validated_config")
 
 
 # =====================================================================
-# Демонстрация: плагин с register_hooks
+# Demo: plugin with register_hooks
 # =====================================================================
 
+
 async def demo_hook_registration(app: KamioApp):
-    """Показывает регистрацию хуков в плагине."""
-    logger.info("\n=== Демонстрация: плагин с register_hooks ===")
+    """Shows hook registration in the plugin."""
+    logger.info("\n=== Demo: plugin with register_hooks ===")
 
     await app.load_plugin(HookRegistrationPlugin)
-    logger.info("HookRegistrationPlugin загружен с 3 хуками:")
+    logger.info("HookRegistrationPlugin is loaded with 3 hooks:")
     logger.info("  - on_after_start")
     logger.info("  - on_device_added")
     logger.info("  - on_device_removed")
 
-    # Создаём устройство — должен сработать хук on_device_added
-    logger.info("Создаём устройство для триггера хука...")
+    # We create a device - the on_device_added hook should run
+    logger.info("Creating a hook trigger device...")
     switch = await app.add_device("hook_test_switch", DemoSwitch)
     await asyncio.sleep(0.5)
 
-    # Удаляем устройство — должен сработать хук on_device_removed
-    logger.info("Удаляем устройство для триггера хука...")
+    # We remove the device - the on_device_removed hook should run
+    logger.info("Removing the hook trigger device...")
     await app.remove_device("hook_test_switch")
     await asyncio.sleep(0.5)
 
-    # Выгружаем плагин — хуки автоматически удаляются
+    # Unload the plugin - hooks are automatically deleted
     await app.unload_plugin("hook_registration")
-    logger.info("Плагин выгружен — все хуки автоматически удалены")
+    logger.info("Plugin unloaded - all hooks are automatically removed")
 
 
 # =====================================================================
-# Демонстрация: плагин с add_rule через контекст
+# Demo: plugin with add_rule via context
 # =====================================================================
+
 
 async def demo_rule_through_context(app: KamioApp):
-    """Показывает регистрацию правила через PluginContext."""
-    logger.info("\n=== Демонстрация: плагин с add_rule через контекст ===")
+    """Shows the registration of a rule via the PluginContext."""
+    logger.info("\n=== Demo: plugin with add_rule via context ===")
 
     await app.load_plugin(RulePlugin)
-    logger.info("RulePlugin загружен — правило зарегистрировано через context.add_rule()")
+    logger.info("RulePlugin is loaded - the rule is registered via context.add_rule()")
 
-    # Создаём устройство и меняем состояние — правило сработает
+    # We create a device and change the state - the rule will trigger
     switch = await app.add_device("rule_test_switch", DemoSwitch)
     await asyncio.sleep(0.3)
 
-    logger.info("Изменяем power — правило плагина должно сработать:")
+    logger.info("Change power - the plugin rule should trigger:")
     await switch.handle_state({"power": True})
     await asyncio.sleep(0.5)
     await switch.handle_state({"power": False})
     await asyncio.sleep(0.5)
 
-    # Выгружаем плагин — правило автоматически удаляется
+    # Unload the plugin - the rule is automatically deleted
     await app.unload_plugin("rule_plugin")
-    logger.info("Плагин выгружен — правило автоматически удалено")
+    logger.info("Plugin unloaded - rule automatically deleted")
 
-    # Проверяем: теперь правило не сработает
-    logger.info("Изменяем power после выгрузки — правило не должно сработать:")
+    # Let's check: now the rule won't work
+    logger.info("We change power after unload - the rule should not trigger:")
     await switch.handle_state({"power": True})
     await asyncio.sleep(0.5)
 
@@ -855,166 +861,178 @@ async def demo_rule_through_context(app: KamioApp):
 
 
 # =====================================================================
-# Демонстрация: плагин с create_task через контекст
+# Demo: plugin with create_task via context
 # =====================================================================
+
 
 async def demo_task_through_context(app: KamioApp):
-    """Показывает фоновую задачу через PluginContext."""
-    logger.info("\n=== Демонстрация: плагин с create_task через контекст ===")
+    """Shows a background task via PluginContext."""
+    logger.info("\n=== Demo: plugin with create_task via context ===")
 
     await app.load_plugin(BackgroundTaskPlugin)
-    logger.info("BackgroundTaskPlugin загружен — фоновая задача запущена")
+    logger.info("BackgroundTaskPlugin is loaded - the background task is running")
 
-    # Ждём, чтобы задача успела выполниться несколько раз
-    logger.info("Ждём 5 секунд для наблюдения за фоновой задачей...")
+    # We are waiting for the task to be executed several times
+    logger.info("We wait 5 seconds to monitor the background task...")
     await asyncio.sleep(5)
 
-    # Выгружаем плагин — задача автоматически отменяется
+    # Unload the plugin - the task is automatically canceled
     await app.unload_plugin("bg_task_plugin")
-    logger.info("Плагин выгружен — фоновая задача автоматически отменена")
+    logger.info("Plugin unloaded - background task automatically canceled")
 
 
 # =====================================================================
-# Демонстрация: unload_all
+# Demo: unload_all
 # =====================================================================
+
 
 async def demo_unload_all(app: KamioApp):
-    """Показывает выгрузку всех плагинов через unload_all."""
-    logger.info("\n=== Демонстрация: unload_all ===")
+    """Shows unload of all plugins via unload_all."""
+    logger.info("\n=== Demo: unload_all ===")
 
-    # Загружаем несколько плагинов
-    logger.info(f"Текущие плагины: {app.list_plugins()}")
+    # Loading several plugins
+    logger.info(f"Current plugins: {app.list_plugins()}")
 
-    # Выгружаем все плагины в обратном порядке загрузки
-    logger.info("Вызываем app.plugin_loader.unload_all()...")
+    # Unload all plugins in reverse load order
+    logger.info("Call app.plugin_loader.unload_all()...")
     await app.plugin_loader.unload_all()
 
-    logger.info(f"Плагины после unload_all: {app.list_plugins()}")
-    logger.info("Все плагины выгружены в обратном порядке (зависимости последними)")
+    logger.info(f"Plugins after unload_all: {app.list_plugins()}")
+    logger.info("All plugins are unloaded in reverse order (dependencies last)")
 
 
 # =====================================================================
-# Демонстрация: обработка plugin_loaded события
+# Demo: Handling plugin_loaded event
 # =====================================================================
+
 
 async def demo_plugin_loaded_event(app: KamioApp):
-    """Показывает подписку на событие plugin_loaded."""
-    logger.info("\n=== Демонстрация: обработка plugin_loaded события ===")
+    """Shows subscription to the plugin_loaded event."""
+    logger.info("\n=== Demo: handling plugin_loaded event ===")
 
-    # Загружаем плагин-подписчик ПЕРВЫМ — он будет ловить загрузки остальных
+    # We load the subscriber plugin FIRST - it will catch the others being loaded
     await app.load_plugin(PluginLoadedSubscriber)
-    logger.info("PluginLoadedSubscriber загружен — слушает события plugin_loaded")
+    logger.info("PluginLoadedSubscriber loaded - listens to plugin_loaded events")
 
-    # Теперь загружаем другой плагин — подписчик должен среагировать.
-    # BackgroundTaskPlugin был выгружен в demo_task_through_context, поэтому
-    # повторная загрузка допустима. HealthCheckPlugin использовать нельзя —
-    # он уже загружен (load_plugin бросил бы ValueError: already loaded).
-    logger.info("Загружаем другой плагин (должно сработать событие)...")
+    # Now we load another plugin - the subscriber must react.
+    # BackgroundTaskPlugin was unloaded in demo_task_through_context, so
+    # repeated load is allowed. HealthCheckPlugin cannot be used -
+    # it is already loaded (load_plugin would raise ValueError: already loaded).
+    logger.info("Load another plugin (the event should fire)...")
     await app.load_plugin(BackgroundTaskPlugin)
     await asyncio.sleep(0.5)
 
-    # Выгружаем — подписчик должен среагировать на plugin_unloaded
-    logger.info("Выгружаем bg_task_plugin (должно сработать событие plugin_unloaded)...")
+    # Unload - the subscriber must react to plugin_unloaded
+    logger.info("Unload bg_task_plugin (the plugin_unloaded event should fire)...")
     await app.unload_plugin("bg_task_plugin")
     await asyncio.sleep(0.5)
 
-    # Выгружаем подписчика
+    # Unloading a subscriber
     await app.unload_plugin("loaded_subscriber")
 
 
 # =====================================================================
-# Демонстрация: зависимости с транзитивной загрузкой
+# Demo: dependencies with transitive loading
 # =====================================================================
 
-async def demo_transitive_deps(app: KamioApp):
-    """Показывает транзитивную загрузку зависимостей."""
-    logger.info("\n=== Демонстрация: зависимости с транзитивной загрузкой ===")
 
-    # Регистрируем классы для разрешения зависимостей
+async def demo_transitive_deps(app: KamioApp):
+    """Shows the transitive loading of dependencies."""
+    logger.info("\n=== Demo: dependencies with transitive loading ===")
+
+    # Registering classes to resolve dependencies
     app.plugin_loader.register_class("device_alerts", DeviceAlertPlugin)
     app.plugin_loader.register_class("notifications", NotificationPlugin)
     app.plugin_loader.register_class("transitive_dep", TransitiveDepPlugin)
 
-    # Выгружаем существующие плагины для чистоты эксперимента
-    # (device_alerts и notifications могут быть уже загружены)
+    # Unloading existing plugins for a clean test
+    # (device_alerts and notifications may already be loaded)
     existing = app.list_plugins()
-    logger.info(f"Уже загружено: {existing}")
+    logger.info(f"Already loaded: {existing}")
 
-    # Загружаем transitive_dep — он зависит от notifications,
-    # который зависит от device_alerts.
-    # PluginLoader автоматически загрузит всю цепочку:
+    # Load transitive_dep - it depends on notifications,
+    # which depends on device_alerts.
+    # PluginLoader will automatically load the entire chain:
     # device_alerts → notifications → transitive_dep
-    logger.info("Загружаем TransitiveDepPlugin (зависит от notifications → device_alerts)...")
+    logger.info("Load TransitiveDepPlugin (depends on notifications → device_alerts)...")
 
-    # Если зависимости уже загружены, они просто пропускаются
+    # If dependencies are already loaded, they are simply skipped
     try:
         await app.load_plugin(TransitiveDepPlugin)
-        logger.info("✅ Транзитивная загрузка успешна!")
+        logger.info("✅ Transitive load is successful!")
 
-        # Проверяем порядок загрузки
+        # Checking the load order
         load_order = app.plugin_loader.load_order
-        logger.info(f"Порядок загрузки: {load_order}")
+        logger.info(f"Load order: {load_order}")
 
-        # transitive_dep должен быть загружен ПОСЛЕ notifications
-        # notifications должен быть загружен ПОСЛЕ device_alerts
+        # transitive_dep should be loaded AFTER notifications
+        # notifications should be loaded AFTER device_alerts
         da_idx = load_order.index("device_alerts") if "device_alerts" in load_order else -1
         n_idx = load_order.index("notifications") if "notifications" in load_order else -1
         t_idx = load_order.index("transitive_dep") if "transitive_dep" in load_order else -1
 
         if da_idx >= 0 and n_idx >= 0 and t_idx >= 0:
-            logger.info(f"  device_alerts #{da_idx} → notifications #{n_idx} → transitive_dep #{t_idx}")
-            assert da_idx < n_idx < t_idx, "Порядок зависимостей нарушен!"
-            logger.info("✅ Порядок зависимостей корректен")
+            logger.info(
+                f"  device_alerts #{da_idx} → notifications #{n_idx} → transitive_dep #{t_idx}"
+            )
+            assert da_idx < n_idx < t_idx, "Dependency order is out of order!"
+            logger.info("✅ Dependency order is correct")
     except ValueError as e:
-        logger.info(f"Зависимости уже загружены или ошибка: {e}")
+        logger.info(f"Dependencies already loaded or error: {e}")
 
 
 # =====================================================================
-# Расширенная главная функция с дополнительными демонстрациями
+# Expanded main feature with additional demos
 # =====================================================================
+
 
 async def extended_main():
-    """Запускает базовую демонстрацию плагинов плюс все дополнительные секции."""
-    logger.info("=== Демонстрация системы плагинов kamio ===\n")
+    """Runs a basic plugin demo plus all additional sections."""
+    logger.info("=== Demonstration of the kamio plugin system ===\n")
 
     app = KamioApp(mqtt_broker="mqtt://localhost:1883", client_id="plugins_demo")
 
-    # --- Регистрируем классы плагинов для разрешения зависимостей ---
+    # --- Register plugin classes to resolve dependencies ---
     app.plugin_loader.register_class("device_alerts", DeviceAlertPlugin)
     app.plugin_loader.register_class("notifications", NotificationPlugin)
 
-    # --- Базовая загрузка плагинов (из оригинального main) ---
-    logger.info("--- Загрузка DeviceAlertPlugin ---")
+    # --- Basic plugin loading (from original main) ---
+    logger.info("--- Load DeviceAlertPlugin ---")
     await app.load_plugin(DeviceAlertPlugin, config={"log_state_changes": True})
 
-    logger.info("--- Загрузка HealthCheckPlugin ---")
+    logger.info("--- Load HealthCheckPlugin ---")
     await app.load_plugin(HealthCheckPlugin, config={"check_interval": 5.0})
 
-    logger.info("--- Загрузка NotificationPlugin (с зависимостью) ---")
+    logger.info("--- Load NotificationPlugin (with dependency) ---")
     app.plugin_loader.register_class("notifications", NotificationPlugin)
     await app.load_plugin(NotificationPlugin)
 
-    logger.info("--- Загрузка встроенных плагинов ---")
-    await app.load_plugin(LoggingPlugin, config={
-        "file": "kamio_events.log", "level": "INFO",
-        "max_bytes": 5 * 1024 * 1024, "backup_count": 2,
-    })
+    logger.info("--- Load built-in plugins ---")
+    await app.load_plugin(
+        LoggingPlugin,
+        config={
+            "file": "kamio_events.log",
+            "level": "INFO",
+            "max_bytes": 5 * 1024 * 1024,
+            "backup_count": 2,
+        },
+    )
     await app.load_plugin(MetricsPlugin)
 
-    logger.info(f"\nЗагруженные плагины: {app.list_plugins()}")
+    logger.info(f"\nPlugins loaded: {app.list_plugins()}")
 
-    # --- Запуск приложения ---
-    logger.info("\n--- Запуск приложения ---")
+    # --- Start the application ---
+    logger.info("\n--- Start the application ---")
     await app.start()
 
-    # --- Создаём устройство ---
+    # ---Create a device ---
     switch = await app.add_device("demo_switch", DemoSwitch)
     await switch.handle_state({"power": True})
     await asyncio.sleep(0.5)
     await switch.handle_state({"power": False})
     await asyncio.sleep(0.5)
 
-    # --- Дополнительные демонстрации ---
+    # ---Additional demos---
     await demo_config_validation(app)
     await demo_hook_registration(app)
     await demo_rule_through_context(app)
@@ -1022,13 +1040,13 @@ async def extended_main():
     await demo_plugin_loaded_event(app)
     await demo_transitive_deps(app)
 
-    # --- Демонстрация unload_all ---
+    # --- Demo unload_all ---
     await demo_unload_all(app)
 
-    # --- Завершение ---
-    logger.info("\n--- Завершение ---")
+    # --- Completion ---
+    logger.info("\n--- Completion ---")
     await app.stop()
-    logger.info("Демонстрация завершена")
+    logger.info("Demo complete")
 
 
 if __name__ == "__main__":

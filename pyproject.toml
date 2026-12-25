@@ -9,7 +9,7 @@ description = "Declarative asynchronous IoT framework for Python with MQTT suppo
 readme = "README.md"
 license = "Apache-2.0"
 authors = [
-    {name = "Данил Сытников", email = "d.sytnikov@int-sys.ru"},
+    {name = "Daniil Sytnikov", email = "d.sytnikov@int-sys.ru"},
 ]
 keywords = ["iot", "mqtt", "home-automation", "asyncio", "framework", "smart-home"]
 requires-python = ">=3.10"
